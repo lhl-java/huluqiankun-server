@@ -1,0 +1,117 @@
+#requires -Version 7
+<#
+.SYNOPSIS
+    一键启动的 Kafka 命令契约复用回归,覆盖好友和帮会异步推送生产者。
+.DESCRIPTION
+    仅从 AST 加载契约函数,进程全用桩,PID 记录只写临时目录。不启动服务或访问真实运行环境。
+.EXAMPLE
+    pwsh -File tools/scripts/tests/start_game_command_contract.tests.ps1
+#>
+$ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/lib/test_harness.ps1"
+$parseErrors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../start_game.ps1'), [ref]$null, [ref]$parseErrors)
+if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
+$functionNames = @('Test-UsesKafkaCommandContract','Assert-RunningCommandContract','Save-LocalCommandContract')
+foreach ($definition in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in $functionNames }, $false)) {
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) ('mmorpg-command-contract-tests-' + [guid]::NewGuid().ToString('N'))
+$serverRoot = $testRoot
+$recordPath = Join-Path $serverRoot 'run/pids/kafka_command_contract.json'
+$kafkaContract = @{ Generation = 2; Partitions = 256 }
+$script:ProcessStart = [datetime]::SpecifyKind([datetime]'2026-09-22T12:00:00', [DateTimeKind]::Utc)
+$script:ProcessQueries = 0
+function Get-Process {
+    [CmdletBinding()] param([int]$Id)
+    $script:ProcessQueries++
+    return [pscustomobject]@{ Id = $Id; StartTime = $script:ProcessStart }
+}
+function Get-ThrownMessage([scriptblock]$Action) {
+    try { & $Action | Out-Null } catch { return $_.Exception.Message }
+    return ''
+}
+function Write-TestRecords($Records) { $Records | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $recordPath -Encoding utf8 }
+try {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $recordPath) -Force | Out-Null
+    Test-Case '正式启动在首次拉起服务前注入契约并核对真实进程' {
+        # 只验证启动接线：仅函数测试无法发现整段启动上下文意外丢失。
+        $assignments = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true))
+        $goStart = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Start-LocalGoServices' -and $node.Extent.Text -match "'db','data_service'" }, $true))
+        Assert-Equal 1 $goStart.Count '首次存档服务启动接线必须存在'
+        foreach ($binding in @(
+            @{ Left = '$env:KAFKA_COMMAND_TOPIC_PARTITIONS'; Right = '$kafkaContract.Partitions' },
+            @{ Left = '$env:KAFKA_COMMAND_TOPIC_GENERATION'; Right = '$kafkaContract.Generation' }
+        )) {
+            $injection = @($assignments | Where-Object { $_.Left.Extent.Text -ceq $binding.Left -and $_.Right.Extent.Text.Contains($binding.Right) })
+            Assert-Equal 1 $injection.Count "$($binding.Left) 必须从当前权威契约注入一次"
+            Assert-Equal $true ($injection[0].Extent.EndOffset -lt $goStart[0].Extent.StartOffset) '契约必须先于任何服务启动生效'
+        }
+        foreach ($recordName in @('go_services.pid.json','cpp_nodes.pid.json')) {
+            $repair = @($ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Repair-PidRecords' }, $true) | Where-Object { $_.Extent.Text.Contains($recordName) })
+            Assert-Equal 1 $repair.Count "$recordName 必须先校验真实路径并备份失效 PID"
+            Assert-Equal $true ($repair[0].Extent.EndOffset -lt $goStart[0].Extent.StartOffset) 'PID 校验必须先于服务复用'
+        }
+        $runningScan = @($assignments | Where-Object { $_.Left.Extent.Text -ceq '$running' -and $_.Right.Extent.Text.Contains('Get-CimInstance Win32_Process') -and $_.Right.Extent.Text.Contains('ExecutablePath.StartsWith($serverRoot') })
+        Assert-Equal 1 $runningScan.Count '复用门禁必须枚举真实本仓进程，不能依赖未赋值变量'
+        Assert-Equal $true ($runningScan[0].Extent.EndOffset -lt $goStart[0].Extent.StartOffset) '真实进程扫描必须先于服务复用'
+    }
+    # 存盘路径开关、db_task 世代与 game-events 已随旧存盘路径退役,启动前检查不应再读它们。
+    Test-Case 'pre-start checks read live config only: PlayerStorePath, db_task generation and game-events are retired' {
+        foreach ($retired in @('PlayerStorePath','PersistSchemaRegressionMode','DbTaskTopicGeneration','db_task','game-events')) {
+            Assert-NotMatch $ast.Extent.Text ([regex]::Escape($retired)) "start_game.ps1 must not check the retired $retired"
+        }
+    }
+    # player_inbox:在线提醒(PlayerInboxNotifyEvent)发往 scene-cmd,与 friend / guild 的推送同为命令主题生产者。
+    # mail:新邮件提醒(NotifyMailEvent)经 gate-cmd_g<N> 推送,同为命令主题生产者(docs/design/mail-system.md §12.3)。
+    # chat:世界频道广播 chat-world-bcast_g<N> 取同一个命令主题代号(shared/kafkacmd 进程内只读一次),
+    # 换代后复用旧进程会把推送写进旧主题(docs/design/chat-world-channel-fanout.md §4)。
+    foreach ($serviceName in @('friend','guild','player_inbox','mail','chat')) {
+        Test-Case "$serviceName 缺少可信启动记录时拒绝复用" {
+            Write-TestRecords @{}
+            $process = [pscustomobject]@{ Name = "$serviceName.exe"; ProcessId = 77 }
+            Assert-Match (Get-ThrownMessage { Assert-RunningCommandContract $process }) '不能确认它使用本次 Kafka 契约' '不能只凭进程存活就给异步推送生产者盖当前代契约'
+        }
+        Test-Case "$serviceName 保存契约后可按 PID/启动时间/generation/分区复用" {
+            Write-TestRecords @{}
+            Save-LocalCommandContract $serviceName 77
+            $saved = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json -AsHashtable
+            Assert-Equal 2 $saved[$serviceName].Generation '保存当前命令主题代数'
+            Assert-Equal 256 $saved[$serviceName].Partitions '保存当前分区数'
+            Assert-Equal '' (Get-ThrownMessage { Assert-RunningCommandContract ([pscustomobject]@{ Name = "$serviceName.exe"; ProcessId = 77 }) }) '可信的同一进程可复用'
+        }
+        foreach ($field in @('Generation','Partitions','ProcessId','StartTimeUtcTicks')) {
+            Test-Case "$serviceName 拒绝不匹配的 $field" {
+                Save-LocalCommandContract $serviceName 77
+                $saved = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json -AsHashtable
+                $saved[$serviceName][$field] = if ($field -eq 'StartTimeUtcTicks') { '0' } else { 1 }
+                Write-TestRecords $saved
+                Assert-Match (Get-ThrownMessage { Assert-RunningCommandContract ([pscustomobject]@{ Name = "$serviceName.exe"; ProcessId = 77 }) }) '不能确认它使用本次 Kafka 契约' '旧代、旧分区及复用PID不能通过检查'
+            }
+        }
+    }
+    Test-Case '现有控制面消费者和生产者继续要求契约' {
+        foreach ($serviceName in @('gate','scene','battle','login','scene_manager','player_locator','match')) {
+            Write-TestRecords @{}
+            Assert-Match (Get-ThrownMessage { Assert-RunningCommandContract ([pscustomobject]@{ Name = "$serviceName.exe"; ProcessId = 77 }) }) '不能确认它使用本次 Kafka 契约' "$serviceName 既有保护仍生效"
+        }
+    }
+    Test-Case '没有命令主题生产链的服务不检查或写契约' {
+        Write-TestRecords @{}
+        $script:ProcessQueries = 0
+        foreach ($serviceName in @('db','data_service','client_rpc_router','trade')) {
+            Assert-RunningCommandContract ([pscustomobject]@{ Name = "$serviceName.exe"; ProcessId = 77 })
+            Save-LocalCommandContract $serviceName 77
+        }
+        Assert-Equal 0 $script:ProcessQueries '无命令生产链的服务不依赖进程契约记录'
+        $saved = Get-Content -LiteralPath $recordPath -Raw | ConvertFrom-Json -AsHashtable
+        Assert-Equal 0 $saved.Count '不为非命令生产者创建无意义的契约记录'
+    }
+}
+finally {
+    $resolvedRoot = [IO.Path]::GetFullPath($testRoot)
+    $tempParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
+    if (-not $resolvedRoot.StartsWith($tempParent, [StringComparison]::OrdinalIgnoreCase) -or (Split-Path -Leaf $resolvedRoot) -notlike 'mmorpg-command-contract-tests-*') { throw "拒绝清理测试目录以外的路径: $resolvedRoot" }
+    if (Test-Path -LiteralPath $resolvedRoot) { Remove-Item -LiteralPath $resolvedRoot -Recurse -Force }
+}
+exit (Complete-TestRun -SuiteName 'start_game Kafka 命令契约')
