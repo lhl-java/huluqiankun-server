@@ -69,9 +69,6 @@ func (s *Server) handleMatchEnqueue(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if req.TargetSize < 2 || req.TargetSize > 4 {
-		req.TargetSize = 4
-	}
 	if req.RegionID == "" {
 		req.RegionID = "huliyun"
 	}
@@ -100,6 +97,14 @@ func (s *Server) handleMatchEnqueue(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, "only room host can enqueue premade party")
 			return
 		}
+		// Keep default target at 4 to avoid raising match friction, but auto-upgrade to 5 for a 4-player premade!
+		if req.TargetSize < 2 || req.TargetSize > MaxPlayersPerRoom {
+			if len(rm.Members) == 4 {
+				req.TargetSize = MaxPlayersPerRoom
+			} else {
+				req.TargetSize = DefaultMatchTargetSize
+			}
+		}
 		if len(rm.Members) >= req.TargetSize {
 			s.mu.Unlock()
 			writeErr(w, http.StatusBadRequest, "party already reached targetSize; start battle directly")
@@ -111,6 +116,9 @@ func (s *Server) handleMatchEnqueue(w http.ResponseWriter, r *http.Request) {
 		duration = rm.DurationMinutes
 		formationID = rm.FormationID
 	} else {
+		if req.TargetSize < 2 || req.TargetSize > MaxPlayersPerRoom {
+			req.TargetSize = DefaultMatchTargetSize
+		}
 		sp := req.SpiritID
 		if sp == "" {
 			sp = acc.Save.EquippedSpiritID
@@ -254,8 +262,8 @@ func (s *Server) handleMatchFillAI(w http.ResponseWriter, r *http.Request) {
 	duration := req.DurationMinutes
 	formationID := req.FormationID
 	targetSize := req.TargetSize
-	if targetSize < 2 || targetSize > 4 {
-		targetSize = 4
+	if targetSize < 2 || targetSize > MaxPlayersPerRoom {
+		targetSize = DefaultMatchTargetSize
 	}
 	var matchedTickets []*MatchTicket
 

@@ -326,12 +326,47 @@ func TestFreeLoadoutRotationMatchmakingBackfillAndPassOverflow(t *testing.T) {
 		t.Fatalf("expected premade(2)+solo(1)=3 match, got status=%d body=%v", status, mq3Same)
 	}
 
-	// 4. Instant AI companion backfill (solo p3 -> fills 3 complementary AI spirits)
+	// 4. Instant AI companion backfill up to 5-player flexible cap (solo p3 -> fills 4 complementary AI spirits)
 	status, aiFill := doJSON(t, http.MethodPost, ts.URL+"/api/match/fill-ai", p3.Token, map[string]any{
-		"regionId": "huliyun", "durationMinutes": 3, "targetSize": 4, "spiritId": "char_003",
+		"regionId": "huliyun", "durationMinutes": 3, "targetSize": 5, "spiritId": "char_003",
 	})
 	if status != http.StatusOK || aiFill["aiFilled"] != true || aiFill["battleId"] != "bat_mm_1" {
-		t.Fatalf("fill-ai failed: status=%d body=%v", status, aiFill)
+		t.Fatalf("fill-ai 5p failed: status=%d body=%v", status, aiFill)
+	}
+	aiRoom := aiFill["room"].(map[string]any)
+	if len(aiRoom["members"].([]any)) != 5 {
+		t.Fatalf("expected 5 members in 5p AI-filled room, got %d", len(aiRoom["members"].([]any)))
+	}
+
+	// 4b. Flexible 1-5 private room: 5 players can join (6th rejected with 409), and 4p premade auto-targets 5!
+	p4 := doLogin(t, ts.URL, "p4", "铃溪四", "ios")
+	p5 := doLogin(t, ts.URL, "p5", "青葫五", "pc")
+	p6 := doLogin(t, ts.URL, "p6", "六号道友", "pc")
+	status, r5 := doJSON(t, http.MethodPost, ts.URL+"/api/rooms", p1.Token, map[string]any{"regionId": "taoxi", "durationMinutes": 3, "spiritId": "char_001"})
+	if status != http.StatusCreated {
+		t.Fatalf("create 5p room failed: %d", status)
+	}
+	code5 := r5["roomCode"].(string)
+	for _, m := range []struct{ tok, sp string }{{p2.Token, "char_002"}, {p3.Token, "char_003"}, {p4.Token, "char_004"}} {
+		st, _ := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code5+"/join", m.tok, map[string]any{"spiritId": m.sp})
+		if st != http.StatusOK {
+			t.Fatalf("join 4p premade failed: %d", st)
+		}
+	}
+	// 4p premade enqueues without explicit targetSize -> automatically seeks 5th player!
+	status, mq4 := doJSON(t, http.MethodPost, ts.URL+"/api/match/enqueue", p1.Token, map[string]any{"roomCode": code5})
+	if status != http.StatusOK || int(mq4["targetSize"].(float64)) != 5 || int(mq4["partySize"].(float64)) != 4 {
+		t.Fatalf("expected 4p premade auto-target 5, got status=%d body=%v", status, mq4)
+	}
+	// 5th player joins the private room directly -> auto-cancels stale 4p queue & fills room to 5/5!
+	status, joined5 := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code5+"/join", p5.Token, map[string]any{"spiritId": "char_001"})
+	if status != http.StatusOK || len(joined5["members"].([]any)) != 5 {
+		t.Fatalf("5th player join failed: status=%d body=%v", status, joined5)
+	}
+	// 6th player MUST be rejected with 409 Conflict
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code5+"/join", p6.Token, map[string]any{"spiritId": "char_002"})
+	if status != http.StatusConflict {
+		t.Fatalf("expected 409 room full for 6th player, got %d", status)
 	}
 
 	// 5. Never-expiring Pass overflow retroactive catch-up claim

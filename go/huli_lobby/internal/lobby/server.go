@@ -16,6 +16,11 @@ import (
 	"time"
 )
 
+const (
+	MaxPlayersPerRoom      = 5
+	DefaultMatchTargetSize = 4
+)
+
 type ServerConfig struct {
 	BattleServerURL string
 	BattleWsBaseURL string
@@ -907,9 +912,9 @@ func (s *Server) handleRoomAction(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !already {
-			if len(rm.Members) >= 4 {
+			if len(rm.Members) >= MaxPlayersPerRoom {
 				s.mu.Unlock()
-				writeErr(w, http.StatusConflict, "room full (max 4 players)")
+				writeErr(w, http.StatusConflict, fmt.Sprintf("room full (max %d players)", MaxPlayersPerRoom))
 				return
 			}
 			sp := req.SpiritID
