@@ -1,6 +1,9 @@
 package lobby
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 type FairPlayPolicy struct {
 	ZeroPayToWin                bool `json:"zeroPayToWin"`
@@ -31,7 +34,7 @@ type ShopItem struct {
 	IsGacha          bool   `json:"isGacha"`          // HARD INVARIANT: MUST BE FALSE
 	TeamSharedVisual bool   `json:"teamSharedVisual"` // True if whole party sees theme/effect
 	NeverExpires     bool   `json:"neverExpires"`
-	SeasonReset      bool   `json:"seasonReset"`      // HARD INVARIANT: FALSE for passes
+	SeasonReset      bool   `json:"seasonReset"` // HARD INVARIANT: FALSE for passes
 	Giftable         bool   `json:"giftable"`
 	IconKey          string `json:"iconKey"`
 	Description      string `json:"description"`
@@ -47,11 +50,54 @@ type PassTier struct {
 }
 
 type SpiritMeta struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Role            string   `json:"role"`
+	PortraitKey     string   `json:"portraitKey"`
+	Description     string   `json:"description"`
+	SkillNames      []string `json:"skillNames"`
+	DefaultOpening  string   `json:"defaultOpening"`
+	DefaultPassive1 string   `json:"defaultPassive1"`
+	DefaultPassive2 string   `json:"defaultPassive2"`
+}
+
+type OpeningSkillMeta struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
-	Role        string `json:"role"`
-	PortraitKey string `json:"portraitKey"`
 	Description string `json:"description"`
+	CombatBonus int    `json:"combatBonus"` // 0: free tactical choice
+}
+
+type PassiveSkillMeta struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	ExclusiveGroup string `json:"exclusiveGroup"` // offense, defense, support, pursuit
+	Description    string `json:"description"`
+	CombatBonus    int    `json:"combatBonus"` // 0: free tactical choice
+}
+
+type FormationMeta struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Element     string `json:"element"`
+	Description string `json:"description"`
+}
+
+type WeeklyWuXingMeta struct {
+	ID            string `json:"id"`
+	Element       string `json:"element"`
+	Name          string `json:"name"`
+	IncentiveDesc string `json:"incentiveDesc"`
+	ChallengeDesc string `json:"challengeDesc"`
+	BonusCoinsPct int    `json:"bonusCoinsPct"`
+}
+
+type SeasonalThemeMeta struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	ThemeDesc    string `json:"themeDesc"`
+	ZeroFomoNote string `json:"zeroFomoNote"`
+	CombatBonus  int    `json:"combatBonus"` // 0: zero P2W
 }
 
 type RegionMeta struct {
@@ -68,10 +114,124 @@ type AchievementDef struct {
 }
 
 var LaunchSpirits = []SpiritMeta{
-	{ID: "char_001", Name: "葫小满", Role: "dps", PortraitKey: "delivery/characters/char_001-master-1536.png", Description: "青玉剑诀主攻仙灵，正常游玩即解锁，零抽卡门槛。"},
-	{ID: "char_002", Name: "桃枝", Role: "aoe", PortraitKey: "delivery/characters/char_002-master-1536.png", Description: "桃华群攻与春风净邪，擅长清剿妖潮与提速。"},
-	{ID: "char_003", Name: "砚山", Role: "tank", PortraitKey: "delivery/characters/char_003-master-1536.png", Description: "玄砚护盾与专属援护守势，守护全队阵线。"},
-	{ID: "char_004", Name: "铃溪", Role: "healer", PortraitKey: "delivery/characters/char_004-master-1536.png", Description: "清铃灵泉治疗与净莲驱散，稳定团队续航。"},
+	{
+		ID: "char_001", Name: "葫小满", Role: "dps",
+		PortraitKey:     "delivery/characters/char_001-master-1536.png",
+		Description:     "青玉剑诀主攻仙灵，擅长破绽叠层与玄镜破甲打断首领蓄力，零抽卡门槛。",
+		SkillNames:      []string{"青葫灵击", "青玉剑诀", "乾坤葫阵", "玄镜破甲斩"},
+		DefaultOpening:  "open_gourd_omen",
+		DefaultPassive1: "pas_break_edge",
+		DefaultPassive2: "pas_pursuit_vulnerable",
+	},
+	{
+		ID: "char_002", Name: "桃枝", Role: "aoe",
+		PortraitKey:     "delivery/characters/char_002-master-1536.png",
+		Description:     "桃华群攻铺破绽、春风净邪驱散与花影迷踪拉条蚀劲。",
+		SkillNames:      []string{"桃木点枝", "桃华绽放", "春风净邪", "花影迷踪步"},
+		DefaultOpening:  "open_spring_blossom",
+		DefaultPassive1: "pas_breaker_wrath",
+		DefaultPassive2: "pas_pursuit_break",
+	},
+	{
+		ID: "char_003", Name: "砚山", Role: "tank",
+		PortraitKey:     "delivery/characters/char_003-master-1536.png",
+		Description:     "玄砚嘲讽压蓄力、青玉稳心护盾与山岳反震壁垒，守护全队阵线。",
+		SkillNames:      []string{"玄砚重击", "玄砚镇岳", "青玉护佑", "山岳反震壁"},
+		DefaultOpening:  "open_qingxin_barrier",
+		DefaultPassive1: "pas_iron_counter",
+		DefaultPassive2: "pas_guard_resonance",
+	},
+	{
+		ID: "char_004", Name: "铃溪", Role: "healer",
+		PortraitKey:     "delivery/characters/char_004-master-1536.png",
+		Description:     "清铃灵泉急救、净莲驱散与生生不息免死回生印，稳定团队续航。",
+		SkillNames:      []string{"清铃水波", "灵泉回春", "净莲祈福", "生生不息印"},
+		DefaultOpening:  "open_qingxin_barrier",
+		DefaultPassive1: "pas_healing_shield",
+		DefaultPassive2: "pas_cleanse_haste",
+	},
+}
+
+var FreeOpeningCatalog = []OpeningSkillMeta{
+	{ID: "open_qingxin_barrier", Name: "清心玄罩", Description: "每波开场全队 1 层控制免疫 + 160 护盾"},
+	{ID: "open_gourd_omen", Name: "青葫先机", Description: "每波开场主目标预挂 1 层破绽 + 队伍 +1 灵火"},
+	{ID: "open_spring_blossom", Name: "春风拂阵", Description: "每波开场全队行动条 +150 抢先手"},
+	{ID: "open_mirror_copy", Name: "玄镜映法", Description: "每波开场首技能耗火 -1 且团队共鸣 +16"},
+}
+
+var FreePassiveCatalog = []PassiveSkillMeta{
+	{ID: "pas_break_edge", Name: "连击破绽", ExclusiveGroup: "offense", Description: "主动命中叠穿防蓄势（每回合限+1，上限5层，每层穿防+5%）"},
+	{ID: "pas_breaker_wrath", Name: "破盾裂甲", ExclusiveGroup: "offense", Description: "攻击带护盾或明牌蓄力的敌方伤害 +24%"},
+	{ID: "pas_iron_counter", Name: "受击蓄势", ExclusiveGroup: "defense", Description: "受击叠铁意（每回合限+1，上限5层，每层盾与反击+12%）"},
+	{ID: "pas_guard_resonance", Name: "化劲归元", ExclusiveGroup: "defense", Description: "守势/反震壁抵挡敌方攻击时全队回 +1 灵火与 +14 共鸣"},
+	{ID: "pas_healing_shield", Name: "疗盾厚泽", ExclusiveGroup: "support", Description: "溢出治疗的 50% 自动转为护盾"},
+	{ID: "pas_cleanse_haste", Name: "净灵流风", ExclusiveGroup: "support", Description: "成功驱散减益/禁锢时额外回 8% 气血并 +10 共鸣"},
+	{ID: "pas_pursuit_vulnerable", Name: "破绽追击印", ExclusiveGroup: "pursuit", Description: "队友将敌方破绽叠至 >=3 层时自动追击飞剑（每回合限1次）"},
+	{ID: "pas_pursuit_break", Name: "蓄力断阵印", ExclusiveGroup: "pursuit", Description: "首领明牌蓄力时自动扰阵打击并挂 1 层破绽（每回合限1次）"},
+}
+
+var FreeFormationCatalog = []FormationMeta{
+	{ID: "tianfu", Name: "天覆阵", Element: "metal", Description: "全队攻击 +8%，每 3 次友方行动召唤天雷补伤"},
+	{ID: "dizai", Name: "地载阵", Element: "earth", Description: "全队防御 +12%，每波开场全队护盾 +120"},
+	{ID: "fengyang", Name: "风扬阵", Element: "wood", Description: "每波开场全队行动条 +120 抢先手"},
+	{ID: "yunchui", Name: "云垂阵", Element: "water", Description: "全队治疗与护盾效果 +14%"},
+	{ID: "huyi", Name: "虎翼阵", Element: "fire", Description: "破绽每层增伤额外 +3%，共鸣充能 +10%"},
+}
+
+var WeeklyWuXingSchedule = []WeeklyWuXingMeta{
+	{
+		ID: "wuxing_metal", Element: "metal", Name: "金周 · 锐金破势",
+		IncentiveDesc: "攻击带【破绽】敌方时暴击/增伤 +18%",
+		ChallengeDesc: "敌方入场自带 8% 锐金护盾",
+		BonusCoinsPct: 10,
+	},
+	{
+		ID: "wuxing_wood", Element: "wood", Name: "木周 · 青木生发",
+		IncentiveDesc: "驱散或治疗友方时额外 +6 乾坤共鸣",
+		ChallengeDesc: "首领每 3 次行动自我回复 5% 气血",
+		BonusCoinsPct: 10,
+	},
+	{
+		ID: "wuxing_water", Element: "water", Name: "水周 · 灵水易势",
+		IncentiveDesc: "每 2 轮交替触发【灵气激荡(技能耗火-1)】与【剑意锋芒(普攻+30%)】",
+		ChallengeDesc: "敌方行动条推进速度 +8%",
+		BonusCoinsPct: 10,
+	},
+	{
+		ID: "wuxing_fire", Element: "fire", Name: "火周 · 离火焚阵",
+		IncentiveDesc: "乾坤共鸣阵伤害 +25%，每次友方行动额外 +4 共鸣",
+		ChallengeDesc: "敌方攻击力 +10%",
+		BonusCoinsPct: 10,
+	},
+	{
+		ID: "wuxing_earth", Element: "earth", Name: "土周 · 厚土镇岳",
+		IncentiveDesc: "【守势】或反震壁抵挡攻击时，全队获 120 护盾并下击增伤 +10%",
+		ChallengeDesc: "首领明牌蓄力大招威力 +12%",
+		BonusCoinsPct: 10,
+	},
+}
+
+var AutoCycleSeasonalThemes = []SeasonalThemeMeta{
+	{
+		ID: "season_spring_fortune", Name: "迎春纳福季",
+		ThemeDesc:    "自动循环主题季：联机游历享五行词缀外观币 +10%，永不过期通行证满级溢出可兑换往季外观追忆币。",
+		ZeroFomoNote: "绝无绝版焦虑：所有主题按日历自动循环，往季纯外观可随时用游历溢出经验追忆兑换。",
+	},
+	{
+		ID: "season_peach_rain", Name: "桃溪青雨季",
+		ThemeDesc:    "自动循环主题季：鼓励灵泉、净莲与桃华破绽协作，0 数值售卖。",
+		ZeroFomoNote: "绝无绝版焦虑：通行证永久有效，溢出经验自动累计追忆币。",
+	},
+	{
+		ID: "season_moon_lotus", Name: "月莲清暑季",
+		ThemeDesc:    "自动循环主题季：清凉月莲秘境风物，随时上线打两局即可推进进度。",
+		ZeroFomoNote: "绝无绝版焦虑：不设每日打卡，回归零掉队。",
+	},
+	{
+		ID: "season_cloud_autumn", Name: "云峰问道季",
+		ThemeDesc:    "自动循环主题季：五行阵法与无尽试炼自由切磋，随时撤离保留全部收益。",
+		ZeroFomoNote: "绝无绝版焦虑：全赛季自动轮回，零人工排期断档。",
+	},
 }
 
 var LaunchRegions = []RegionMeta{
@@ -142,7 +302,7 @@ var FairShopCatalog = []ShopItem{
 		ID: "pass_spring_journey", Name: "新春游历通行证（永不过期）", Category: "pass", Tier: "never_expire_pass",
 		PriceCoins: 150, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
 		IconKey: "delivery/items/batch02/sigil_round.png",
-		Description: "购买后永久有效、绝不赛季清零逼肝，随时打几局即可逐步领满 1~4 档纯外观奖励。",
+		Description: "购买后永久有效、绝不赛季清零逼肝，随时打几局即可逐步领满 1~4 档纯外观奖励，满级后溢出经验还可兑换往季追忆外观币。",
 	},
 }
 
@@ -152,6 +312,13 @@ var NeverExpirePassTiers = []PassTier{
 	{Tier: 3, RequiredXP: 450, RewardItemID: "banner_jade_gourd", RewardName: "青玉葫芦入场战旗", RewardCoins: 60, CombatBonus: 0},
 	{Tier: 4, RequiredXP: 700, RewardItemID: "mvp_golden_toad", RewardName: "金蟾纳福结算 MVP 动作", RewardCoins: 100, CombatBonus: 0},
 }
+
+const (
+	PassMaxTier              = 4
+	PassFinalTierRequiredXP  = 700
+	PassOverflowStepXP       = 200
+	PassOverflowRewardCoins  = 60
+)
 
 var AchievementCatalog = []AchievementDef{
 	{ID: "first_coop_win", Name: "葫门初捷", Description: "完成首次联机或单人秘境告捷", RewardCoins: 60},
@@ -178,6 +345,86 @@ func ValidateFairCatalog(items []ShopItem) error {
 		if pt.CombatBonus != 0 {
 			return fmt.Errorf("fair monetization violation: pass tier %d has combatBonus=%d (must be 0)", pt.Tier, pt.CombatBonus)
 		}
+	}
+	return nil
+}
+
+func CurrentWeeklyWuXing(now time.Time) WeeklyWuXingMeta {
+	cst := time.FixedZone("UTC+8", 8*3600)
+	anchor := time.Date(2026, 1, 5, 5, 0, 0, 0, cst)
+	localNow := now.In(cst)
+	weeks := int(localNow.Sub(anchor) / (7 * 24 * time.Hour))
+	if localNow.Before(anchor) {
+		weeks--
+	}
+	idx := ((weeks % len(WeeklyWuXingSchedule)) + len(WeeklyWuXingSchedule)) % len(WeeklyWuXingSchedule)
+	return WeeklyWuXingSchedule[idx]
+}
+
+func CurrentSeasonalTheme(now time.Time) SeasonalThemeMeta {
+	cst := time.FixedZone("UTC+8", 8*3600)
+	anchor := time.Date(2026, 1, 5, 5, 0, 0, 0, cst)
+	localNow := now.In(cst)
+	// Auto-cycle 4 free seasonal themes every 4 weeks with zero FOMO
+	seasons := int(localNow.Sub(anchor) / (28 * 24 * time.Hour))
+	if localNow.Before(anchor) {
+		seasons--
+	}
+	idx := ((seasons % len(AutoCycleSeasonalThemes)) + len(AutoCycleSeasonalThemes)) % len(AutoCycleSeasonalThemes)
+	return AutoCycleSeasonalThemes[idx]
+}
+
+func FindSpiritMeta(id string) SpiritMeta {
+	for _, s := range LaunchSpirits {
+		if s.ID == id {
+			return s
+		}
+	}
+	return LaunchSpirits[0]
+}
+
+func FindOpeningMeta(id string) (OpeningSkillMeta, bool) {
+	for _, o := range FreeOpeningCatalog {
+		if o.ID == id {
+			return o, true
+		}
+	}
+	return OpeningSkillMeta{}, false
+}
+
+func FindPassiveMeta(id string) (PassiveSkillMeta, bool) {
+	for _, p := range FreePassiveCatalog {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return PassiveSkillMeta{}, false
+}
+
+func FindFormationMeta(id string) FormationMeta {
+	for _, f := range FreeFormationCatalog {
+		if f.ID == id {
+			return f
+		}
+	}
+	return FreeFormationCatalog[0]
+}
+
+// ValidateLoadout enforces valid opening + mutually-exclusive passive groups (100% free, zero paid slots).
+func ValidateLoadout(openingID, passive1ID, passive2ID string) error {
+	if _, ok := FindOpeningMeta(openingID); !ok {
+		return fmt.Errorf("unknown openingSkillId %q", openingID)
+	}
+	p1, ok1 := FindPassiveMeta(passive1ID)
+	if !ok1 {
+		return fmt.Errorf("unknown passive1Id %q", passive1ID)
+	}
+	p2, ok2 := FindPassiveMeta(passive2ID)
+	if !ok2 {
+		return fmt.Errorf("unknown passive2Id %q", passive2ID)
+	}
+	if p1.ID == p2.ID || p1.ExclusiveGroup == p2.ExclusiveGroup {
+		return fmt.Errorf("mutually exclusive passives cannot share group %q (%s & %s)", p1.ExclusiveGroup, p1.ID, p2.ID)
 	}
 	return nil
 }

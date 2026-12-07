@@ -216,6 +216,136 @@ func TestLobbyAuthCloudSaveFairShopRoomSharingAndSettlement(t *testing.T) {
 	}
 }
 
+func TestFreeLoadoutRotationMatchmakingBackfillAndPassOverflow(t *testing.T) {
+	battleMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/rooms" {
+			var req struct {
+				FormationID   string `json:"formationId"`
+				WeeklyAffixID string `json:"weeklyAffixId"`
+				Players       []struct {
+					PlayerID       string `json:"playerId"`
+					OpeningSkillID string `json:"openingSkillId"`
+					Passive1ID     string `json:"passive1Id"`
+					Passive2ID     string `json:"passive2Id"`
+					IsAI           bool   `json:"isAi"`
+				} `json:"players"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.WeeklyAffixID == "" {
+				t.Errorf("expected frozen weeklyAffixId in battle create payload")
+			}
+			tickets := make([]map[string]string, 0, len(req.Players))
+			for _, p := range req.Players {
+				tickets = append(tickets, map[string]string{"playerId": p.PlayerID, "ticket": "tk_" + p.PlayerID})
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"battleId": "bat_mm_1",
+				"wsPath":   "/ws",
+				"tickets":  tickets,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer battleMock.Close()
+
+	srv, err := NewServer(ServerConfig{
+		BattleServerURL: battleMock.URL,
+		BattleWsBaseURL: "wss://battle.example.com",
+		SharedSecret:    "s3cr3t",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Rotation & catalog endpoint
+	status, rotBody := doJSON(t, http.MethodGet, ts.URL+"/api/rotation/current", "", nil)
+	if status != http.StatusOK || rotBody["zeroPayToWin"] != true {
+		t.Fatalf("rotation endpoint failed: status=%d body=%v", status, rotBody)
+	}
+
+	p1 := doLogin(t, ts.URL, "p1", "小满一", "steam")
+	p2 := doLogin(t, ts.URL, "p2", "桃枝二", "wechat_minigame")
+	p3 := doLogin(t, ts.URL, "p3", "砚山三", "android")
+
+	// 2. Free spirit loadout validation (reject same exclusiveGroup, accept valid distinct groups)
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/spirits/loadout", p1.Token, map[string]string{
+		"spiritId":       "char_001",
+		"openingSkillId": "open_mirror_copy",
+		"passive1Id":     "pas_break_edge",
+		"passive2Id":     "pas_breaker_wrath", // same offense group!
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("expected 400 for colliding passive exclusiveGroup, got %d", status)
+	}
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/spirits/loadout", p1.Token, map[string]string{
+		"spiritId":       "char_001",
+		"openingSkillId": "open_mirror_copy",
+		"passive1Id":     "pas_break_edge",
+		"passive2Id":     "pas_pursuit_vulnerable",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("valid free loadout update failed: %d", status)
+	}
+
+	// 3. Premade 2-player indivisible party backfill + solo p3 -> forms 3-player matched battle!
+	status, roomBody := doJSON(t, http.MethodPost, ts.URL+"/api/rooms", p1.Token, map[string]any{
+		"regionId": "huliyun", "durationMinutes": 3, "formationId": "huyi", "spiritId": "char_001",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create premade room failed: %d", status)
+	}
+	code := roomBody["roomCode"].(string)
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/join", p2.Token, map[string]any{"spiritId": "char_002"})
+	if status != http.StatusOK {
+		t.Fatalf("p2 join premade failed: %d", status)
+	}
+
+	// Enqueue premade (size 2) seeking targetSize=3 with allowAnyRegion=false
+	status, mq1 := doJSON(t, http.MethodPost, ts.URL+"/api/match/enqueue", p1.Token, map[string]any{
+		"roomCode": code, "targetSize": 3, "allowAnyRegion": false,
+	})
+	if status != http.StatusOK || mq1["status"] != "searching" || int(mq1["partySize"].(float64)) != 2 {
+		t.Fatalf("unexpected premade enqueue response: status=%d body=%v", status, mq1)
+	}
+	// p3 enqueues in DIFFERENT region with allowAnyRegion=true -> must NOT match because p1 did not consent!
+	status, mq3Diff := doJSON(t, http.MethodPost, ts.URL+"/api/match/enqueue", p3.Token, map[string]any{
+		"regionId": "taoxi", "durationMinutes": 3, "targetSize": 3, "spiritId": "char_003", "allowAnyRegion": true,
+	})
+	if status != http.StatusOK || mq3Diff["status"] != "searching" {
+		t.Fatalf("two-way consent violated: p3 matched without p1 consent: %v", mq3Diff)
+	}
+	// p3 switches to matching region "huliyun" -> instant match with indivisible premade (2+1 = 3)!
+	status, mq3Same := doJSON(t, http.MethodPost, ts.URL+"/api/match/enqueue", p3.Token, map[string]any{
+		"regionId": "huliyun", "durationMinutes": 3, "targetSize": 3, "spiritId": "char_003",
+	})
+	if status != http.StatusOK || mq3Same["status"] != "matched" || mq3Same["battleId"] != "bat_mm_1" {
+		t.Fatalf("expected premade(2)+solo(1)=3 match, got status=%d body=%v", status, mq3Same)
+	}
+
+	// 4. Instant AI companion backfill (solo p3 -> fills 3 complementary AI spirits)
+	status, aiFill := doJSON(t, http.MethodPost, ts.URL+"/api/match/fill-ai", p3.Token, map[string]any{
+		"regionId": "huliyun", "durationMinutes": 3, "targetSize": 4, "spiritId": "char_003",
+	})
+	if status != http.StatusOK || aiFill["aiFilled"] != true || aiFill["battleId"] != "bat_mm_1" {
+		t.Fatalf("fill-ai failed: status=%d body=%v", status, aiFill)
+	}
+
+	// 5. Never-expiring Pass overflow retroactive catch-up claim
+	srv.mu.Lock()
+	srv.players["p1"].Save.PassOwned = true
+	srv.players["p1"].Save.PassClaimedTier = PassMaxTier
+	srv.players["p1"].Save.PassXP = PassFinalTierRequiredXP + 2*PassOverflowStepXP
+	srv.mu.Unlock()
+	status, ov := doJSON(t, http.MethodPost, ts.URL+"/api/pass/claim-overflow", p1.Token, nil)
+	if status != http.StatusOK || int(ov["claimedSteps"].(float64)) != 2 || int(ov["rewardCoins"].(float64)) != 2*PassOverflowRewardCoins {
+		t.Fatalf("pass overflow catch-up failed: status=%d body=%v", status, ov)
+	}
+}
+
 func doLogin(t *testing.T, baseURL, pid, nick, platform string) LoginResponse {
 	t.Helper()
 	b, _ := json.Marshal(LoginRequest{PlayerID: pid, Nickname: nick, Platform: platform})

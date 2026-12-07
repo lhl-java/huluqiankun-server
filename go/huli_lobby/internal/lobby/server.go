@@ -24,10 +24,13 @@ type ServerConfig struct {
 }
 
 type SpiritProgress struct {
-	SpiritID   string `json:"spiritId"`
-	Level      int    `json:"level"`
-	SigilSlot1 string `json:"sigilSlot1"`
-	SigilSlot2 string `json:"sigilSlot2"`
+	SpiritID       string `json:"spiritId"`
+	Level          int    `json:"level"`
+	SigilSlot1     string `json:"sigilSlot1"`
+	SigilSlot2     string `json:"sigilSlot2"`
+	OpeningSkillID string `json:"openingSkillId"`
+	Passive1ID     string `json:"passive1Id"`
+	Passive2ID     string `json:"passive2Id"`
 }
 
 type CloudSave struct {
@@ -38,6 +41,7 @@ type CloudSave struct {
 	PassOwned            bool             `json:"passOwned"`
 	PassXP               int              `json:"passXp"`
 	PassClaimedTier      int              `json:"passClaimedTier"`
+	PassOverflowClaimed  int              `json:"passOverflowClaimed"`
 	AdFreeOwned          bool             `json:"adFreeOwned"`
 	EquippedSpiritID     string           `json:"equippedSpiritId"`
 	EquippedSkinID       string           `json:"equippedSkinId"`
@@ -63,10 +67,14 @@ type RoomMember struct {
 	Nickname            string `json:"nickname"`
 	SpiritID            string `json:"spiritId"`
 	SpiritLevel         int    `json:"spiritLevel"`
+	OpeningSkillID      string `json:"openingSkillId"`
+	Passive1ID          string `json:"passive1Id"`
+	Passive2ID          string `json:"passive2Id"`
 	EquippedSkinID      string `json:"equippedSkinId"`
 	EquippedRoomThemeID string `json:"equippedRoomThemeId"`
 	EquippedEmotePackID string `json:"equippedEmotePackId"`
 	Ready               bool   `json:"ready"`
+	IsAI                bool   `json:"isAi"`
 }
 
 type CoopRoom struct {
@@ -74,6 +82,9 @@ type CoopRoom struct {
 	HostPlayerID      string       `json:"hostPlayerId"`
 	RegionID          string       `json:"regionId"`
 	DurationMinutes   int          `json:"durationMinutes"`
+	FormationID       string       `json:"formationId"`
+	WeeklyAffixID     string       `json:"weeklyAffixId"`
+	WeeklyAffixName   string       `json:"weeklyAffixName"`
 	Affixes           []string     `json:"affixes"`
 	Status            string       `json:"status"` // waiting, in_battle, finished
 	BattleID          string       `json:"battleId"`
@@ -85,13 +96,15 @@ type CoopRoom struct {
 }
 
 type Server struct {
-	cfg     ServerConfig
-	mu      sync.RWMutex
-	players map[string]*PlayerAccount
-	tokens  map[string]string // token -> playerID
-	rooms   map[string]*CoopRoom
-	settled map[string]bool
-	httpCli *http.Client
+	cfg          ServerConfig
+	mu           sync.RWMutex
+	players      map[string]*PlayerAccount
+	tokens       map[string]string // token -> playerID
+	rooms        map[string]*CoopRoom
+	settled      map[string]bool
+	matchTickets map[string]*MatchTicket
+	matchOrder   []string
+	httpCli      *http.Client
 }
 
 func NewServer(cfg ServerConfig) (*Server, error) {
@@ -110,12 +123,14 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		cfg.BattleWsBaseURL = wsBase
 	}
 	s := &Server{
-		cfg:     cfg,
-		players: make(map[string]*PlayerAccount),
-		tokens:  make(map[string]string),
-		rooms:   make(map[string]*CoopRoom),
-		settled: make(map[string]bool),
-		httpCli: &http.Client{Timeout: 6 * time.Second},
+		cfg:          cfg,
+		players:      make(map[string]*PlayerAccount),
+		tokens:       make(map[string]string),
+		rooms:        make(map[string]*CoopRoom),
+		settled:      make(map[string]bool),
+		matchTickets: make(map[string]*MatchTicket),
+		matchOrder:   make([]string, 0),
+		httpCli:      &http.Client{Timeout: 6 * time.Second},
 	}
 	s.loadFromDisk()
 	return s, nil
@@ -126,8 +141,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/api/auth/login", s.handleLogin)
 	mux.HandleFunc("/api/cloud-save", s.handleCloudSave)
+	mux.HandleFunc("/api/rotation/current", s.handleRotationCurrent)
 	mux.HandleFunc("/api/spirits", s.handleSpirits)
 	mux.HandleFunc("/api/spirits/upgrade", s.handleSpiritUpgrade)
+	mux.HandleFunc("/api/spirits/loadout", s.handleSpiritLoadout)
 	mux.HandleFunc("/api/shop/catalog", s.handleShopCatalog)
 	mux.HandleFunc("/api/shop/purchase", s.handleShopPurchase)
 	mux.HandleFunc("/api/shop/equip", s.handleShopEquip)
@@ -135,9 +152,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/ads/rewarded", s.handleRewardedAd)
 	mux.HandleFunc("/api/pass/status", s.handlePassStatus)
 	mux.HandleFunc("/api/pass/claim", s.handlePassClaim)
+	mux.HandleFunc("/api/pass/claim-overflow", s.handlePassClaimOverflow)
 	mux.HandleFunc("/api/achievements", s.handleAchievements)
 	mux.HandleFunc("/api/rooms", s.handleRoomsRoot)
 	mux.HandleFunc("/api/rooms/", s.handleRoomAction)
+	mux.HandleFunc("/api/match/enqueue", s.handleMatchEnqueue)
+	mux.HandleFunc("/api/match/status", s.handleMatchStatus)
+	mux.HandleFunc("/api/match/cancel", s.handleMatchCancel)
+	mux.HandleFunc("/api/match/fill-ai", s.handleMatchFillAI)
 	mux.HandleFunc("/internal/settlement", s.handleSettlementCallback)
 	return corsMiddleware(mux)
 }
@@ -171,15 +193,17 @@ type LoginRequest struct {
 }
 
 type LoginResponse struct {
-	PlayerID     string         `json:"playerId"`
-	Nickname     string         `json:"nickname"`
-	Platform     string         `json:"platform"`
-	PlatformTier string         `json:"platformTier"`
-	Token        string         `json:"token"`
-	Policy       FairPlayPolicy `json:"policy"`
-	Save         CloudSave      `json:"save"`
-	Regions      []RegionMeta   `json:"regions"`
-	Spirits      []SpiritMeta   `json:"spirits"`
+	PlayerID      string            `json:"playerId"`
+	Nickname      string            `json:"nickname"`
+	Platform      string            `json:"platform"`
+	PlatformTier  string            `json:"platformTier"`
+	Token         string            `json:"token"`
+	Policy        FairPlayPolicy    `json:"policy"`
+	Save          CloudSave         `json:"save"`
+	Regions       []RegionMeta      `json:"regions"`
+	Spirits       []SpiritMeta      `json:"spirits"`
+	CurrentWeekly WeeklyWuXingMeta  `json:"currentWeekly"`
+	CurrentSeason SeasonalThemeMeta `json:"currentSeason"`
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -225,15 +249,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	acc.Token = tok
 	s.tokens[tok] = acc.PlayerID
 	resp := LoginResponse{
-		PlayerID:     acc.PlayerID,
-		Nickname:     acc.Nickname,
-		Platform:     acc.Platform,
-		PlatformTier: acc.PlatformTier,
-		Token:        tok,
-		Policy:       DefaultFairPlayPolicy(),
-		Save:         cloneSave(acc.Save),
-		Regions:      LaunchRegions,
-		Spirits:      LaunchSpirits,
+		PlayerID:      acc.PlayerID,
+		Nickname:      acc.Nickname,
+		Platform:      acc.Platform,
+		PlatformTier:  acc.PlatformTier,
+		Token:         tok,
+		Policy:        DefaultFairPlayPolicy(),
+		Save:          cloneSave(acc.Save),
+		Regions:       LaunchRegions,
+		Spirits:       LaunchSpirits,
+		CurrentWeekly: CurrentWeeklyWuXing(time.Now()),
+		CurrentSeason: CurrentSeasonalTheme(time.Now()),
 	}
 	s.saveToDiskLocked()
 	s.mu.Unlock()
@@ -291,6 +317,60 @@ func (s *Server) handleCloudSave(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeErr(w, http.StatusMethodNotAllowed, "GET or PUT required")
 	}
+}
+
+func (s *Server) handleRotationCurrent(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"zeroPayToWin":   true,
+		"currentWeekly":  CurrentWeeklyWuXing(now),
+		"currentSeason":  CurrentSeasonalTheme(now),
+		"weeklySchedule": WeeklyWuXingSchedule,
+		"formations":     FreeFormationCatalog,
+		"openings":       FreeOpeningCatalog,
+		"passives":       FreePassiveCatalog,
+	})
+}
+
+func (s *Server) handleSpiritLoadout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	acc := s.authPlayer(r)
+	if acc == nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req struct {
+		SpiritID       string `json:"spiritId"`
+		OpeningSkillID string `json:"openingSkillId"`
+		Passive1ID     string `json:"passive1Id"`
+		Passive2ID     string `json:"passive2Id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := ValidateLoadout(req.OpeningSkillID, req.Passive1ID, req.Passive2ID); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range acc.Save.Spirits {
+		if acc.Save.Spirits[i].SpiritID == req.SpiritID {
+			acc.Save.Spirits[i].OpeningSkillID = req.OpeningSkillID
+			acc.Save.Spirits[i].Passive1ID = req.Passive1ID
+			acc.Save.Spirits[i].Passive2ID = req.Passive2ID
+			acc.Save.Version++
+			acc.Save.UpdatedAtUnix = time.Now().Unix()
+			s.saveToDiskLocked()
+			writeJSON(w, http.StatusOK, cloneSave(acc.Save))
+			return
+		}
+	}
+	writeErr(w, http.StatusNotFound, "spirit not found")
 }
 
 func (s *Server) handleSpirits(w http.ResponseWriter, r *http.Request) {
@@ -643,6 +723,44 @@ func (s *Server) handlePassClaim(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handlePassClaimOverflow awards retroactive cosmetic coins for PassXP earned past max tier (zero FOMO).
+func (s *Server) handlePassClaimOverflow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	acc := s.authPlayer(r)
+	if acc == nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !acc.Save.PassOwned || acc.Save.PassClaimedTier < PassMaxTier {
+		writeErr(w, http.StatusBadRequest, "complete tiers 1..4 of the never-expiring pass first")
+		return
+	}
+	availableSteps := (acc.Save.PassXP - PassFinalTierRequiredXP) / PassOverflowStepXP
+	if availableSteps <= acc.Save.PassOverflowClaimed {
+		writeErr(w, http.StatusBadRequest, "no overflow catch-up steps available yet")
+		return
+	}
+	claimSteps := availableSteps - acc.Save.PassOverflowClaimed
+	acc.Save.PassOverflowClaimed = availableSteps
+	rewardCoins := claimSteps * PassOverflowRewardCoins
+	acc.Save.CosmeticCoins += rewardCoins
+	acc.Save.Version++
+	acc.Save.UpdatedAtUnix = time.Now().Unix()
+	s.saveToDiskLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"claimedSteps": claimSteps,
+		"rewardCoins":  rewardCoins,
+		"neverExpires": true,
+		"combatBonus":  0,
+		"save":         cloneSave(acc.Save),
+	})
+}
+
 func (s *Server) handleAchievements(w http.ResponseWriter, r *http.Request) {
 	acc := s.authPlayer(r)
 	if acc == nil {
@@ -683,6 +801,7 @@ func (s *Server) handleRoomsRoot(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			RegionID        string   `json:"regionId"`
 			DurationMinutes int      `json:"durationMinutes"`
+			FormationID     string   `json:"formationId"`
 			Affixes         []string `json:"affixes"`
 			SpiritID        string   `json:"spiritId"`
 		}
@@ -709,11 +828,16 @@ func (s *Server) handleRoomsRoot(w http.ResponseWriter, r *http.Request) {
 		if spiritID == "" {
 			spiritID = acc.Save.EquippedSpiritID
 		}
+		weekly := CurrentWeeklyWuXing(time.Now())
+		formation := FindFormationMeta(req.FormationID)
 		rm := &CoopRoom{
 			RoomCode:        code,
 			HostPlayerID:    acc.PlayerID,
 			RegionID:        req.RegionID,
 			DurationMinutes: req.DurationMinutes,
+			FormationID:     formation.ID,
+			WeeklyAffixID:   weekly.ID,
+			WeeklyAffixName: weekly.Name,
 			Affixes:         affixes,
 			Status:          "waiting",
 			Members:         []RoomMember{memberFromAccount(acc, spiritID, true)},
@@ -793,6 +917,7 @@ func (s *Server) handleRoomAction(w http.ResponseWriter, r *http.Request) {
 				sp = acc.Save.EquippedSpiritID
 			}
 			rm.Members = append(rm.Members, memberFromAccount(acc, sp, true))
+			s.cancelMatchForRoomLocked(code)
 		}
 		recomputeSharedVisualLocked(rm)
 		out := cloneRoom(rm)
@@ -818,10 +943,12 @@ func (s *Server) handleRoomAction(w http.ResponseWriter, r *http.Request) {
 		for i := range rm.Members {
 			if rm.Members[i].PlayerID == acc.PlayerID {
 				if req.SpiritID != "" {
-					rm.Members[i].SpiritID = req.SpiritID
-					rm.Members[i].SpiritLevel = spiritLevelOf(acc.Save, req.SpiritID)
+					updated := memberFromAccount(acc, req.SpiritID, req.Ready)
+					rm.Members[i] = updated
+				} else {
+					rm.Members[i].Ready = req.Ready
 				}
-				rm.Members[i].Ready = req.Ready
+				s.cancelMatchForRoomLocked(code)
 				break
 			}
 		}
@@ -868,14 +995,52 @@ func (s *Server) handleStartBattle(w http.ResponseWriter, acc *PlayerAccount, co
 		return
 	}
 	recomputeSharedVisualLocked(rm)
+	s.cancelMatchForRoomLocked(code)
+	s.mu.Unlock()
 
+	battleID, wsPath, granted, err := s.createBattleOnServer(rm)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	s.mu.Lock()
+	rm.Status = "in_battle"
+	rm.BattleID = battleID
+	for _, t := range granted {
+		rm.tickets[t.PlayerID] = t.Ticket
+	}
+	callerTicket := rm.tickets[acc.PlayerID]
+	roomSnap := cloneRoom(rm)
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"battleId":    battleID,
+		"battleWsUrl": fmt.Sprintf("%s%s?battleId=%s&playerId=%s&ticket=%s", s.cfg.BattleWsBaseURL, wsPath, battleID, acc.PlayerID, callerTicket),
+		"ticket":      callerTicket,
+		"tickets":     granted,
+		"room":        roomSnap,
+	})
+}
+
+type battleTicketGrant struct {
+	PlayerID string `json:"playerId"`
+	Ticket   string `json:"ticket"`
+}
+
+func (s *Server) createBattleOnServer(rm *CoopRoom) (string, string, []battleTicketGrant, error) {
+	s.mu.RLock()
 	type seed struct {
 		PlayerID       string `json:"playerId"`
 		Nickname       string `json:"nickname"`
 		SpiritID       string `json:"spiritId"`
 		SpiritLevel    int    `json:"spiritLevel"`
+		OpeningSkillID string `json:"openingSkillId"`
+		Passive1ID     string `json:"passive1Id"`
+		Passive2ID     string `json:"passive2Id"`
 		EquippedSkinID string `json:"equippedSkinId"`
 		EmotePackID    string `json:"emotePackId"`
+		IsAI           bool   `json:"isAi"`
 	}
 	seeds := make([]seed, 0, len(rm.Members))
 	for _, m := range rm.Members {
@@ -884,70 +1049,51 @@ func (s *Server) handleStartBattle(w http.ResponseWriter, acc *PlayerAccount, co
 			Nickname:       m.Nickname,
 			SpiritID:       m.SpiritID,
 			SpiritLevel:    m.SpiritLevel,
+			OpeningSkillID: m.OpeningSkillID,
+			Passive1ID:     m.Passive1ID,
+			Passive2ID:     m.Passive2ID,
 			EquippedSkinID: m.EquippedSkinID,
 			EmotePackID:    m.EquippedEmotePackID,
+			IsAI:           m.IsAI,
 		})
 	}
 	reqPayload := map[string]any{
 		"roomCode":          rm.RoomCode,
 		"regionId":          rm.RegionID,
 		"durationMinutes":   rm.DurationMinutes,
+		"formationId":       rm.FormationID,
+		"weeklyAffixId":     rm.WeeklyAffixID,
 		"affixes":           rm.Affixes,
 		"sharedVisualTheme": rm.SharedVisualTheme,
 		"sharedVisualOwner": rm.SharedVisualOwner,
 		"players":           seeds,
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 
 	rawBody, _ := json.Marshal(reqPayload)
 	httpReq, err := http.NewRequest(http.MethodPost, strings.TrimRight(s.cfg.BattleServerURL, "/")+"/internal/rooms", bytes.NewReader(rawBody))
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "build battle request failed")
-		return
+		return "", "", nil, fmt.Errorf("build battle request failed")
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Huli-Secret", s.cfg.SharedSecret)
 	resp, err := s.httpCli.Do(httpReq)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, "battle server unreachable: "+err.Error())
-		return
+		return "", "", nil, fmt.Errorf("battle server unreachable: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("battle server returned %d", resp.StatusCode))
-		return
+		return "", "", nil, fmt.Errorf("battle server returned %d", resp.StatusCode)
 	}
-
 	var battleResp struct {
-		BattleID string `json:"battleId"`
-		WsPath   string `json:"wsPath"`
-		Tickets  []struct {
-			PlayerID string `json:"playerId"`
-			Ticket   string `json:"ticket"`
-		} `json:"tickets"`
+		BattleID string              `json:"battleId"`
+		WsPath   string              `json:"wsPath"`
+		Tickets  []battleTicketGrant `json:"tickets"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&battleResp); err != nil {
-		writeErr(w, http.StatusBadGateway, "decode battle server response failed")
-		return
+		return "", "", nil, fmt.Errorf("decode battle server response failed")
 	}
-
-	s.mu.Lock()
-	rm.Status = "in_battle"
-	rm.BattleID = battleResp.BattleID
-	for _, t := range battleResp.Tickets {
-		rm.tickets[t.PlayerID] = t.Ticket
-	}
-	callerTicket := rm.tickets[acc.PlayerID]
-	roomSnap := cloneRoom(rm)
-	s.mu.Unlock()
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"battleId":    battleResp.BattleID,
-		"battleWsUrl": fmt.Sprintf("%s%s?battleId=%s&playerId=%s&ticket=%s", s.cfg.BattleWsBaseURL, battleResp.WsPath, battleResp.BattleID, acc.PlayerID, callerTicket),
-		"ticket":      callerTicket,
-		"tickets":     battleResp.Tickets,
-		"room":        roomSnap,
-	})
+	return battleResp.BattleID, battleResp.WsPath, battleResp.Tickets, nil
 }
 
 func (s *Server) handleReconnectTicket(w http.ResponseWriter, acc *PlayerAccount, code string) {
@@ -1124,11 +1270,15 @@ func memberFromAccount(acc *PlayerAccount, spiritID string, ready bool) RoomMemb
 	if spiritID == "" {
 		spiritID = "char_001"
 	}
+	spProg := spiritProgressOf(acc.Save, spiritID)
 	return RoomMember{
 		PlayerID:            acc.PlayerID,
 		Nickname:            acc.Nickname,
 		SpiritID:            spiritID,
-		SpiritLevel:         spiritLevelOf(acc.Save, spiritID),
+		SpiritLevel:         spProg.Level,
+		OpeningSkillID:      spProg.OpeningSkillID,
+		Passive1ID:          spProg.Passive1ID,
+		Passive2ID:          spProg.Passive2ID,
 		EquippedSkinID:      acc.Save.EquippedSkinID,
 		EquippedRoomThemeID: acc.Save.EquippedRoomThemeID,
 		EquippedEmotePackID: acc.Save.EquippedEmotePackID,
@@ -1136,16 +1286,44 @@ func memberFromAccount(acc *PlayerAccount, spiritID string, ready bool) RoomMemb
 	}
 }
 
-func spiritLevelOf(save CloudSave, spiritID string) int {
+func spiritProgressOf(save CloudSave, spiritID string) SpiritProgress {
+	meta := FindSpiritMeta(spiritID)
 	for _, sp := range save.Spirits {
 		if sp.SpiritID == spiritID {
-			return sp.Level
+			if sp.OpeningSkillID == "" {
+				sp.OpeningSkillID = meta.DefaultOpening
+			}
+			if sp.Passive1ID == "" {
+				sp.Passive1ID = meta.DefaultPassive1
+			}
+			if sp.Passive2ID == "" {
+				sp.Passive2ID = meta.DefaultPassive2
+			}
+			return sp
 		}
 	}
-	return 1
+	return SpiritProgress{
+		SpiritID:       meta.ID,
+		Level:          1,
+		OpeningSkillID: meta.DefaultOpening,
+		Passive1ID:     meta.DefaultPassive1,
+		Passive2ID:     meta.DefaultPassive2,
+	}
 }
 
 func defaultCloudSave() CloudSave {
+	spirits := make([]SpiritProgress, 0, len(LaunchSpirits))
+	for _, s := range LaunchSpirits {
+		spirits = append(spirits, SpiritProgress{
+			SpiritID:       s.ID,
+			Level:          1,
+			SigilSlot1:     "sigil_round",
+			SigilSlot2:     "sigil_square",
+			OpeningSkillID: s.DefaultOpening,
+			Passive1ID:     s.DefaultPassive1,
+			Passive2ID:     s.DefaultPassive2,
+		})
+	}
 	return CloudSave{
 		Version:              1,
 		UpdatedAtUnix:        time.Now().Unix(),
@@ -1154,12 +1332,7 @@ func defaultCloudSave() CloudSave {
 		EquippedSpiritID:     "char_001",
 		OwnedCosmetics:       make([]string, 0),
 		UnlockedAchievements: make([]string, 0),
-		Spirits: []SpiritProgress{
-			{SpiritID: "char_001", Level: 1, SigilSlot1: "sigil_round", SigilSlot2: "sigil_square"},
-			{SpiritID: "char_002", Level: 1, SigilSlot1: "sigil_round", SigilSlot2: "sigil_square"},
-			{SpiritID: "char_003", Level: 1, SigilSlot1: "sigil_round", SigilSlot2: "sigil_square"},
-			{SpiritID: "char_004", Level: 1, SigilSlot1: "sigil_round", SigilSlot2: "sigil_square"},
-		},
+		Spirits:              spirits,
 	}
 }
 
@@ -1176,6 +1349,18 @@ func cloneSave(in CloudSave) CloudSave {
 	out.Spirits = append([]SpiritProgress{}, in.Spirits...)
 	if out.Spirits == nil {
 		out.Spirits = make([]SpiritProgress, 0)
+	}
+	for i := range out.Spirits {
+		meta := FindSpiritMeta(out.Spirits[i].SpiritID)
+		if out.Spirits[i].OpeningSkillID == "" {
+			out.Spirits[i].OpeningSkillID = meta.DefaultOpening
+		}
+		if out.Spirits[i].Passive1ID == "" {
+			out.Spirits[i].Passive1ID = meta.DefaultPassive1
+		}
+		if out.Spirits[i].Passive2ID == "" {
+			out.Spirits[i].Passive2ID = meta.DefaultPassive2
+		}
 	}
 	return out
 }
