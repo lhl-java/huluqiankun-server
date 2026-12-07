@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package huli.bridge.v1;
+
+option go_package = "github.com/lhl-java/huluqiankun-server/go/huli_lobby/proto";
+
+// Lightweight HTTP/JSON & WSS contract between huli_lobby (server-platform)
+// and independent multiplayer battle server (server-battle).
+// All payloads use flat repeated fields for Unity JsonUtility compatibility.
+
+message CreateBattleRoomRequest {
+  string room_code = 1;
+  string region_id = 2;             // huliyun, taoxi, qinghuang, mozhao, yuelian, yunfeng
+  int32 duration_minutes = 3;       // 3, 6, or 12
+  repeated string affixes = 4;      // swift_tide, twin_boss, endless
+  string shared_visual_theme = 5;   // e.g. room_spring_fortune (visual only, combat_bonus == 0)
+  string shared_visual_owner = 6;
+  repeated RoomPlayerSeed players = 7;
+}
+
+message RoomPlayerSeed {
+  string player_id = 1;
+  string nickname = 2;
+  string spirit_id = 3;             // char_001..char_004
+  int32 spirit_level = 4;
+  string equipped_skin_id = 5;      // combat_bonus == 0
+  string emote_pack_id = 6;         // combat_bonus == 0
+}
+
+message TicketGrant {
+  string player_id = 1;
+  string ticket = 2;
+}
+
+message CreateBattleRoomResponse {
+  string battle_id = 1;
+  string ws_path = 2;
+  repeated TicketGrant tickets = 3;
+}
+
+message ReconnectTicketRequest {
+  string player_id = 1;
+}
+
+message ReconnectTicketResponse {
+  string battle_id = 1;
+  string player_id = 2;
+  string ticket = 3;
+  string ws_path = 4;
+}
+
+message SettlementPlayer {
+  string player_id = 1;
+  string spirit_id = 2;
+  int32 damage_dealt = 3;
+  int32 healing_done = 4;
+  int32 shield_granted = 5;
+  bool survived = 6;
+}
+
+message SettlementCallback {
+  string battle_id = 1;
+  string room_code = 2;
+  string region_id = 3;
+  string result = 4;                // victory, defeat, extracted
+  int32 waves_cleared = 5;
+  int64 duration_ms = 6;
+  bool endless_mode = 7;
+  bool boss_defeated = 8;
+  bool no_down_clear = 9;
+  string shared_visual_theme = 10;
+  int32 visual_combat_bonus = 11;   // MUST ALWAYS BE 0
+  string mvp_player_id = 12;
+  int32 spirit_shards = 13;
+  int32 cosmetic_coins = 14;
+  int32 pass_xp = 15;
+  repeated SettlementPlayer players = 16;
+}
