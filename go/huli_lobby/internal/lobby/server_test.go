@@ -18,7 +18,9 @@ func TestValidateFairCatalogRejectsP2WAndGacha(t *testing.T) {
 	}{
 		{"non-zero combat bonus", ShopItem{ID: "bad_sword", CombatBonus: 10}},
 		{"gacha item", ShopItem{ID: "bad_box", CombatBonus: 0, IsGacha: true}},
-		{"expiring pass", ShopItem{ID: "bad_pass", Category: "pass", NeverExpires: false, SeasonReset: true}},
+		{"expiring pass", ShopItem{ID: "bad_pass", Category: "pass", Currency: "jades", PriceJades: 180, NeverExpires: false, SeasonReset: true}},
+		{"free-coin pass bypass", ShopItem{ID: "bad_free_pass", Category: "pass", Currency: "coins", PriceCoins: 150, NeverExpires: true, SeasonReset: false}},
+		{"free-coin ad-free bypass", ShopItem{ID: "bad_free_adfree", Category: "ad_free_card", Currency: "coins", PriceCoins: 180, NeverExpires: true}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,7 +107,15 @@ func TestLobbyAuthCloudSaveFairShopRoomSharingAndSettlement(t *testing.T) {
 		t.Fatalf("expected 409 Conflict for stale save, got %d", status)
 	}
 
-	// 4. Buy Permanent Ad-Free Card -> skip ad watch immediately & earn coins
+	// 4. Dual-currency isolation: Alice cannot buy Permanent Ad-Free Card with free coins until topping up SpiritJades!
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/purchase", alice.Token, map[string]string{"itemId": "card_permanent_ad_free"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("expected 400 when buying jade-only ad_free_card with 0 jades, got %d", status)
+	}
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", alice.Token, map[string]string{"packId": "topup_12"})
+	if status != http.StatusOK {
+		t.Fatalf("alice topup_12 failed: %d", status)
+	}
 	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/purchase", alice.Token, map[string]string{"itemId": "card_permanent_ad_free"})
 	if status != http.StatusOK {
 		t.Fatalf("purchase ad_free_card failed: %d", status)
@@ -127,14 +137,14 @@ func TestLobbyAuthCloudSaveFairShopRoomSharingAndSettlement(t *testing.T) {
 		t.Fatalf("expected forced ad rejection 400, got %d", status)
 	}
 
-	// 5. Bob buys room_spring_fortune + pass_spring_journey (has 300 starter coins -> top up via voluntary ad)
-	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/ads/rewarded", bob.Token, map[string]any{"voluntaryOptIn": true, "adCompleted": true})
-	if status != http.StatusOK {
-		t.Fatalf("bob voluntary ad failed: %d", status)
-	}
+	// 5. Bob buys room_spring_fortune (free coins) + tops up jades for never-expiring pass_spring_journey (real currency!)
 	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/purchase", bob.Token, map[string]string{"itemId": "room_spring_fortune"})
 	if status != http.StatusOK {
 		t.Fatalf("bob purchase room_spring_fortune failed: %d", status)
+	}
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", bob.Token, map[string]string{"packId": "topup_18"})
+	if status != http.StatusOK {
+		t.Fatalf("bob topup_18 failed: %d", status)
 	}
 	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/purchase", bob.Token, map[string]string{"itemId": "pass_spring_journey"})
 	if status != http.StatusOK {
@@ -426,19 +436,25 @@ func TestV3BookshelfTrialsBundlesFireworksAndChallengeCards(t *testing.T) {
 		t.Fatalf("bob join failed: %d", status)
 	}
 
-	// 2. Co-op Room Celebration Fireworks (autoBuy=true, teammate claims +20 coins, double-claim rejected)
-	status, celResp := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/celebrate", bob.Token, map[string]any{"autoBuy": true})
-	if status != http.StatusOK || celResp["combatBonus"].(float64) != 0 {
+	// 2. V4 Dual-Zero Room Celebration Firework (topup jades -> cast ¥1 cracker -> 0 coins minted, pure visual buff + auto-unlock bubble!)
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", bob.Token, map[string]string{"packId": "topup_30"})
+	if status != http.StatusOK {
+		t.Fatalf("bob topup_30 failed: %d", status)
+	}
+	status, celResp := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/celebrate", bob.Token, map[string]any{
+		"itemId": "firework_cracker", "blessingTemplateId": 1, "autoBuy": true,
+	})
+	if status != http.StatusOK || celResp["combatBonus"].(float64) != 0 || int(celResp["totalFortunePoints"].(float64)) != 10 {
 		t.Fatalf("room celebrate failed: status=%d body=%v", status, celResp)
 	}
 	celID := celResp["celebration"].(map[string]any)["celebrationId"].(string)
 	status, claimResp := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/celebrate/claim", alice.Token, map[string]any{"celebrationId": celID})
-	if status != http.StatusOK || int(claimResp["rewardCoins"].(float64)) != CelebrationRewardCoins {
-		t.Fatalf("alice claim celebration failed: status=%d body=%v", status, claimResp)
+	if status != http.StatusOK || int(claimResp["rewardCoins"].(float64)) != 0 || claimResp["visualBuffId"] != "buff_mini_fu" {
+		t.Fatalf("alice cheer celebration failed (expected 0 coins + pure visual buff): status=%d body=%v", status, claimResp)
 	}
 	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/celebrate/claim", alice.Token, map[string]any{"celebrationId": celID})
 	if status != http.StatusBadRequest {
-		t.Fatalf("duplicate celebration claim must be rejected, got %d", status)
+		t.Fatalf("duplicate celebration cheer must be rejected, got %d", status)
 	}
 
 	// 3. Deterministic CHOOSE_ONE Festival Box + Steam-style 8.5x Complete-the-Set Bundle
@@ -542,6 +558,148 @@ func TestV3BookshelfTrialsBundlesFireworksAndChallengeCards(t *testing.T) {
 	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/purchase", alice.Token, map[string]string{"itemId": "banner_jade_gourd"})
 	if status != http.StatusForbidden {
 		t.Fatalf("expected 403 IAP blocked in HULI_MINIGAME_IAA_ONLY mode, got %d", status)
+	}
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", alice.Token, map[string]string{"packId": "topup_1"})
+	if status != http.StatusForbidden {
+		t.Fatalf("expected 403 topup blocked in HULI_MINIGAME_IAA_ONLY mode, got %d", status)
+	}
+}
+
+func TestV4DualCurrencyCelebrationMilestonesPresetsReplaysGiftRevokeAndAIConfig(t *testing.T) {
+	srv, err := NewServer(ServerConfig{
+		BattleServerURL: "http://127.0.0.1:19999",
+		BattleWsBaseURL: "ws://127.0.0.1:19999",
+		SharedSecret:    "v4_secret",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	alice := doLogin(t, ts.URL, "v4_alice", "小满V4", "steam")
+	bob := doLogin(t, ts.URL, "v4_bob", "桃枝V4", "wechat_minigame")
+
+	// 1. Spirit Chronicle read-only narrative (0 combat bonus)
+	status, chron := doJSON(t, http.MethodGet, ts.URL+"/api/spirits/chronicle", alice.Token, nil)
+	if status != http.StatusOK || len(chron["entries"].([]any)) != 4 || int(chron["combatBonus"].(float64)) != 0 {
+		t.Fatalf("spirit chronicle failed: status=%d body=%v", status, chron)
+	}
+
+	// 2. Permanent buy-once Loadout Presets (2 free slots; slot 3 rejected before unlock; buy +1 permanent for 60 jades)
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/loadout/presets/save", alice.Token, map[string]any{
+		"slotIndex": 3, "name": "水周破盾", "spiritId": "char_001", "formationId": "huyi",
+		"openingSkillId": "open_mirror_copy", "passive1Id": "pas_break_edge", "passive2Id": "pas_pursuit_vulnerable",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("expected 400 saving into locked slot 3 before purchase, got %d", status)
+	}
+	// Topup jades (480 + 480 + 300 = 1260 jades for V4 tests)
+	for _, pk := range []string{"topup_48", "topup_48", "topup_30"} {
+		st, _ := doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", alice.Token, map[string]string{"packId": pk})
+		if st != http.StatusOK {
+			t.Fatalf("topup %s failed: %d", pk, st)
+		}
+	}
+	status, unlockRes := doJSON(t, http.MethodPost, ts.URL+"/api/loadout/presets/unlock", alice.Token, nil)
+	if status != http.StatusOK || int(unlockRes["totalSlots"].(float64)) != 3 || unlockRes["neverExpires"] != true {
+		t.Fatalf("loadout slot permanent unlock failed: status=%d body=%v", status, unlockRes)
+	}
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/loadout/presets/save", alice.Token, map[string]any{
+		"slotIndex": 3, "name": "水周破盾", "spiritId": "char_002", "formationId": "huyi",
+		"openingSkillId": "open_spring_blossom", "passive1Id": "pas_breaker_wrath", "passive2Id": "pas_pursuit_break",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("save preset slot 3 failed: %d", status)
+	}
+	status, applyRes := doJSON(t, http.MethodPost, ts.URL+"/api/loadout/presets/apply", alice.Token, map[string]int{"slotIndex": 3})
+	if status != http.StatusOK || applyRes["applied"] != true {
+		t.Fatalf("apply preset slot 3 failed: status=%d body=%v", status, applyRes)
+	}
+
+	// 3. Steam Supporter Pack DLC (480 jades) auto-grants 5 pure cosmetics (0 P2W)
+	status, dlcRes := doJSON(t, http.MethodPost, ts.URL+"/api/shop/purchase", alice.Token, map[string]string{"itemId": "dlc_supporter_pack"})
+	if status != http.StatusOK || int(dlcRes["combatBonus"].(float64)) != 0 {
+		t.Fatalf("purchase dlc_supporter_pack failed: status=%d body=%v", status, dlcRes)
+	}
+
+	// 4. Dual-Zero 3-tier celebration fireworks: ¥30 grand sky unlocks ALL 3 FortuneMilestones & rejects bad blessingTemplateId!
+	status, rmBody := doJSON(t, http.MethodPost, ts.URL+"/api/rooms", alice.Token, map[string]any{"regionId": "huliyun", "durationMinutes": 3})
+	if status != http.StatusCreated {
+		t.Fatalf("create room failed: %d", status)
+	}
+	code := rmBody["roomCode"].(string)
+	// Reject invalid blessingTemplateId=99 (UGC whitelist guard)
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/celebrate", alice.Token, map[string]any{
+		"itemId": "firework_grand_sky", "blessingTemplateId": 99, "autoBuy": true,
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid blessingTemplateId=99, got %d", status)
+	}
+	status, grandRes := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/celebrate", alice.Token, map[string]any{
+		"itemId": "firework_grand_sky", "blessingTemplateId": 3, "autoBuy": true,
+	})
+	if status != http.StatusOK || int(grandRes["totalFortunePoints"].(float64)) != 300 || len(grandRes["newlyUnlockedShowcaseIds"].([]any)) != 3 {
+		t.Fatalf("grand sky celebration milestone unlock failed: status=%d body=%v", status, grandRes)
+	}
+
+	// 5. Host customizable AI companion loadout + tactical stance
+	status, aiRm := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/ai-config", alice.Token, map[string]any{
+		"spiritId": "char_004", "openingSkillId": "open_qingxin_barrier",
+		"passive1Id": "pas_healing_shield", "passive2Id": "pas_guard_resonance", "aiStance": "defensive",
+	})
+	if status != http.StatusOK || len(aiRm["members"].([]any)) != 2 {
+		t.Fatalf("room ai-config add failed: status=%d body=%v", status, aiRm)
+	}
+	aiMember := aiRm["members"].([]any)[1].(map[string]any)
+	if aiMember["aiStance"] != "defensive" || aiMember["isAi"] != true {
+		t.Fatalf("expected defensive AI companion, got %v", aiMember)
+	}
+
+	// 6. Real-jade cosmetic gift + black-card chargeback /internal/gift-revoke precisely removes cosmetic from Bob!
+	status, giftRes := doJSON(t, http.MethodPost, ts.URL+"/api/shop/gift", alice.Token, map[string]string{
+		"targetPlayerId": "v4_bob", "itemId": "skin_caishen_taozhi",
+	})
+	if status != http.StatusOK || giftRes["gifted"] != true {
+		t.Fatalf("real-jade gift failed: status=%d body=%v", status, giftRes)
+	}
+	giftID := giftRes["giftId"].(string)
+	revBody, _ := json.Marshal(map[string]string{"giftId": giftID})
+	revReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/internal/gift-revoke", bytes.NewReader(revBody))
+	revReq.Header.Set("X-Huli-Secret", "v4_secret")
+	revResp, err := http.DefaultClient.Do(revReq)
+	if err != nil || revResp.StatusCode != http.StatusOK {
+		t.Fatalf("internal gift-revoke failed: err=%v resp=%v", err, revResp)
+	}
+	_ = revResp.Body.Close()
+	status, bobSave := doJSON(t, http.MethodGet, ts.URL+"/api/cloud-save", bob.Token, nil)
+	if status != http.StatusOK {
+		t.Fatalf("get bob save failed: %d", status)
+	}
+	for _, owned := range bobSave["ownedCosmetics"].([]any) {
+		if owned.(string) == "skin_caishen_taozhi" {
+			t.Fatalf("revoked gift skin_caishen_taozhi still present in bob's ownedCosmetics!")
+		}
+	}
+
+	// 7. Settlement records RecentReplays -> Alice pins permanent favorite & expands favorite replay slots (+10)!
+	settleBody, _ := json.Marshal(map[string]any{
+		"battleId": "bat_v4_hl", "roomCode": code, "regionId": "huliyun", "formationId": "huyi",
+		"totalHeroTurns": 5, "result": "victory", "wavesCleared": 2, "visualCombatBonus": 0,
+		"spiritShards": 80, "cosmeticCoins": 30, "passXp": 100,
+		"players": []map[string]string{{"playerId": "v4_alice"}},
+	})
+	sReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/internal/settlement", bytes.NewReader(settleBody))
+	sReq.Header.Set("X-Huli-Secret", "v4_secret")
+	sResp, _ := http.DefaultClient.Do(sReq)
+	_ = sResp.Body.Close()
+	status, pinRes := doJSON(t, http.MethodPost, ts.URL+"/api/replays/favorite", alice.Token, map[string]any{"battleId": "bat_v4_hl"})
+	if status != http.StatusOK || pinRes["pinned"] != true {
+		t.Fatalf("favorite replay pin failed: status=%d body=%v", status, pinRes)
+	}
+	status, expRes := doJSON(t, http.MethodPost, ts.URL+"/api/replays/unlock-slots", alice.Token, nil)
+	if status != http.StatusOK || int(expRes["capacity"].(float64)) != FreeFavoriteReplays+ReplayExpandStep {
+		t.Fatalf("expand favorite replay slots failed: status=%d body=%v", status, expRes)
 	}
 }
 

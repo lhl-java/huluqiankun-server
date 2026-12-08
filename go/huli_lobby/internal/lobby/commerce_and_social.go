@@ -1,6 +1,7 @@
 package lobby
 
 import (
+	"crypto/hmac"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -23,6 +24,7 @@ type PassVolumeStatus struct {
 	PassID          string     `json:"passId"`
 	Name            string     `json:"name"`
 	Description     string     `json:"description"`
+	PriceJades      int        `json:"priceJades"`
 	PriceCoins      int        `json:"priceCoins"`
 	NeverExpires    bool       `json:"neverExpires"`
 	SeasonReset     bool       `json:"seasonReset"`
@@ -32,6 +34,46 @@ type PassVolumeStatus struct {
 	OverflowClaimed int        `json:"overflowClaimed"`
 	IsActive        bool       `json:"isActive"`
 	Tiers           []PassTier `json:"tiers"`
+}
+
+// LoadoutPreset stores a permanent saved spirit+formation+opening+passive configuration.
+type LoadoutPreset struct {
+	SlotIndex      int    `json:"slotIndex"`
+	Name           string `json:"name"`
+	SpiritID       string `json:"spiritId"`
+	FormationID    string `json:"formationId"`
+	OpeningSkillID string `json:"openingSkillId"`
+	Passive1ID     string `json:"passive1Id"`
+	Passive2ID     string `json:"passive2Id"`
+}
+
+// BattleHighlight stores a compact verifiable battle summary for recent/favorite replay pinning.
+type BattleHighlight struct {
+	BattleID        string `json:"battleId"`
+	RegionID        string `json:"regionId"`
+	FormationID     string `json:"formationId"`
+	WeeklyAffixID   string `json:"weeklyAffixId"`
+	VowMask         int    `json:"vowMask"`
+	VowCount        int    `json:"vowCount"`
+	TotalHeroTurns  int    `json:"totalHeroTurns"`
+	WavesCleared    int    `json:"wavesCleared"`
+	Result          string `json:"result"`
+	MvpPlayerID     string `json:"mvpPlayerId"`
+	PartySize       int    `json:"partySize"`
+	ShareSummary    string `json:"shareSummary"`
+	CompletedAtUnix int64  `json:"completedAtUnix"`
+}
+
+// GiftRecord tracks every real-currency cosmetic gift for black-card chargeback revocation (xuanming B2-3).
+type GiftRecord struct {
+	GiftID        string `json:"giftId"`
+	SenderID      string `json:"senderId"`
+	RecipientID   string `json:"recipientId"`
+	ItemID        string `json:"itemId"`
+	PaidJades     int    `json:"paidJades"`
+	CreatedAtUnix int64  `json:"createdAtUnix"`
+	Revoked       bool   `json:"revoked"`
+	RevokedAtUnix int64  `json:"revokedAtUnix"`
 }
 
 // CosmeticTrial tracks a 1-hour live trial window without granting permanent ownership.
@@ -46,12 +88,15 @@ type BundleQuote struct {
 	ID                   string   `json:"id"`
 	Name                 string   `json:"name"`
 	Description          string   `json:"description"`
+	Currency             string   `json:"currency"` // "coins" or "jades"
 	DiscountBps          int      `json:"discountBps"`
 	MissingItemIDs       []string `json:"missingItemIds"`
 	MissingCount         int      `json:"missingCount"`
 	TotalCount           int      `json:"totalCount"`
 	OriginalPriceCoins   int      `json:"originalPriceCoins"`
 	DiscountedPriceCoins int      `json:"discountedPriceCoins"`
+	OriginalPriceJades   int      `json:"originalPriceJades"`
+	DiscountedPriceJades int      `json:"discountedPriceJades"`
 	Completed            bool     `json:"completed"`
 	CombatBonus          int      `json:"combatBonus"`
 }
@@ -78,15 +123,24 @@ type ChannelCompliance struct {
 	Note         string `json:"note"`
 }
 
-// RoomCelebration tracks an in-room party firework celebration where teammates claim small cosmetic coins.
+// RoomCelebration tracks a Dual-Zero (0 probability, 0 coin minting) festive celebration in a co-op room.
 type RoomCelebration struct {
-	CelebrationID string   `json:"celebrationId"`
-	CasterID      string   `json:"casterId"`
-	CasterName    string   `json:"casterName"`
-	Label         string   `json:"label"`
-	RewardCoins   int      `json:"rewardCoins"`
-	CreatedAtUnix int64    `json:"createdAtUnix"`
-	ClaimedBy     []string `json:"claimedBy"`
+	CelebrationID      string   `json:"celebrationId"`
+	ItemID             string   `json:"itemId"`
+	Kind               string   `json:"kind"` // cracker, lion_dance, grand_sky
+	CasterID           string   `json:"casterId"`
+	CasterName         string   `json:"casterName"`
+	BlessingTemplateID int      `json:"blessingTemplateId"`
+	BlessingText       string   `json:"blessingText"`
+	Label              string   `json:"label"`
+	FortuneAwarded     int      `json:"fortuneAwarded"`
+	RewardCoins        int      `json:"rewardCoins"` // HARD INVARIANT: ALWAYS 0 (Dual-Zero rule!)
+	VisualBuffID       string   `json:"visualBuffId"`
+	VisualBuffName     string   `json:"visualBuffName"`
+	VisualBuffSecs     int      `json:"visualBuffSecs"`
+	CheerCount         int      `json:"cheerCount"`
+	CreatedAtUnix      int64    `json:"createdAtUnix"`
+	ClaimedBy          []string `json:"claimedBy"`
 }
 
 // BattleWinRecord stores authoritative win facts from settlement callback so Challenge Cards can never be forged.
@@ -252,11 +306,12 @@ func hasOwnedOrTrialLocked(save *CloudSave, itemID string, nowUnix int64) bool {
 }
 
 // resolveEffectiveVisuals returns active permanent or 1h-trial visuals for room/battle propagation.
-func resolveEffectiveVisuals(save CloudSave, nowUnix int64) (skinID, roomThemeID, sigilID, emoteID string) {
+func resolveEffectiveVisuals(save CloudSave, nowUnix int64) (skinID, roomThemeID, sigilID, emoteID, damageSkinID string) {
 	skinID = save.EquippedSkinID
 	roomThemeID = save.EquippedRoomThemeID
 	sigilID = save.EquippedFormationSigilID
 	emoteID = save.EquippedEmotePackID
+	damageSkinID = save.EquippedDamageSkinID
 	for _, tr := range save.ActiveTrials {
 		if tr.ExpiresAtUnix <= nowUnix {
 			continue
@@ -270,9 +325,11 @@ func resolveEffectiveVisuals(save CloudSave, nowUnix int64) (skinID, roomThemeID
 			sigilID = tr.ItemID
 		case "emote_pack":
 			emoteID = tr.ItemID
+		case "damage_skin":
+			damageSkinID = tr.ItemID
 		}
 	}
-	return skinID, roomThemeID, sigilID, emoteID
+	return skinID, roomThemeID, sigilID, emoteID, damageSkinID
 }
 
 func buildBundleQuotes(owned []string) []BundleQuote {
@@ -280,11 +337,19 @@ func buildBundleQuotes(owned []string) []BundleQuote {
 	for _, b := range CosmeticBundleCatalog {
 		missing := make([]string, 0, len(b.ItemIDs))
 		orig := 0
+		curr := b.Currency
+		if curr == "" {
+			curr = "coins"
+		}
 		for _, id := range b.ItemIDs {
 			if !containsString(owned, id) {
 				missing = append(missing, id)
 				if it, ok := FindShopItem(id); ok {
-					orig += it.PriceCoins
+					if curr == "jades" {
+						orig += it.PriceJades
+					} else {
+						orig += it.PriceCoins
+					}
 				}
 			}
 		}
@@ -292,19 +357,26 @@ func buildBundleQuotes(owned []string) []BundleQuote {
 		if orig > 0 {
 			disc = (orig*b.DiscountBps + 9999) / 10000
 		}
-		quotes = append(quotes, BundleQuote{
-			ID:                   b.ID,
-			Name:                 b.Name,
-			Description:          b.Description,
-			DiscountBps:          b.DiscountBps,
-			MissingItemIDs:       missing,
-			MissingCount:         len(missing),
-			TotalCount:           len(b.ItemIDs),
-			OriginalPriceCoins:   orig,
-			DiscountedPriceCoins: disc,
-			Completed:            len(missing) == 0,
-			CombatBonus:          0,
-		})
+		q := BundleQuote{
+			ID:             b.ID,
+			Name:           b.Name,
+			Description:    b.Description,
+			Currency:       curr,
+			DiscountBps:    b.DiscountBps,
+			MissingItemIDs: missing,
+			MissingCount:   len(missing),
+			TotalCount:     len(b.ItemIDs),
+			Completed:      len(missing) == 0,
+			CombatBonus:    0,
+		}
+		if curr == "jades" {
+			q.OriginalPriceJades = orig
+			q.DiscountedPriceJades = disc
+		} else {
+			q.OriginalPriceCoins = orig
+			q.DiscountedPriceCoins = disc
+		}
+		quotes = append(quotes, q)
 	}
 	return quotes
 }
@@ -383,6 +455,7 @@ func buildPassStatusPayload(save *CloudSave) map[string]any {
 			PassID:          def.ID,
 			Name:            def.Name,
 			Description:     def.Description,
+			PriceJades:      def.PriceJades,
 			PriceCoins:      def.PriceCoins,
 			NeverExpires:    true,
 			SeasonReset:     false,
@@ -523,6 +596,7 @@ func (s *Server) handleShopBuyBundle(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		BundleID           string `json:"bundleId"`
 		ExpectedPriceCoins int    `json:"expectedPriceCoins"`
+		ExpectedPriceJades int    `json:"expectedPriceJades"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -533,6 +607,10 @@ func (s *Server) handleShopBuyBundle(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "bundle not found")
 		return
 	}
+	curr := bundle.Currency
+	if curr == "" {
+		curr = "coins"
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -542,7 +620,11 @@ func (s *Server) handleShopBuyBundle(w http.ResponseWriter, r *http.Request) {
 		if !containsString(acc.Save.OwnedCosmetics, id) {
 			if it, ok := FindShopItem(id); ok && it.CombatBonus == 0 {
 				missing = append(missing, it)
-				orig += it.PriceCoins
+				if curr == "jades" {
+					orig += it.PriceJades
+				} else {
+					orig += it.PriceCoins
+				}
 			}
 		}
 	}
@@ -551,19 +633,32 @@ func (s *Server) handleShopBuyBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	price := (orig*bundle.DiscountBps + 9999) / 10000
-	if req.ExpectedPriceCoins > 0 && req.ExpectedPriceCoins != price {
+	expected := req.ExpectedPriceCoins
+	if curr == "jades" {
+		expected = req.ExpectedPriceJades
+	}
+	if expected > 0 && expected != price {
 		writeJSON(w, http.StatusConflict, map[string]any{
-			"error":          "bundle quote changed",
-			"currentPrice":   price,
-			"expectedPrice":  req.ExpectedPriceCoins,
+			"error":         "bundle quote changed",
+			"currency":      curr,
+			"currentPrice":  price,
+			"expectedPrice": expected,
 		})
 		return
 	}
-	if acc.Save.CosmeticCoins < price {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient cosmeticCoins (need %d, have %d)", price, acc.Save.CosmeticCoins))
-		return
+	if curr == "jades" {
+		if acc.Save.SpiritJades < price {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient spiritJades (need %d, have %d)", price, acc.Save.SpiritJades))
+			return
+		}
+		acc.Save.SpiritJades -= price
+	} else {
+		if acc.Save.CosmeticCoins < price {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient cosmeticCoins (need %d, have %d)", price, acc.Save.CosmeticCoins))
+			return
+		}
+		acc.Save.CosmeticCoins -= price
 	}
-	acc.Save.CosmeticCoins -= price
 	granted := make([]string, 0, len(missing))
 	for _, it := range missing {
 		acc.Save.OwnedCosmetics = append(acc.Save.OwnedCosmetics, it.ID)
@@ -573,15 +668,22 @@ func (s *Server) handleShopBuyBundle(w http.ResponseWriter, r *http.Request) {
 	acc.Save.Version++
 	acc.Save.UpdatedAtUnix = time.Now().Unix()
 	s.saveToDiskLocked()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"purchased":     true,
-		"bundleId":      bundle.ID,
-		"grantedItems":  granted,
-		"paidCoins":     price,
-		"originalCoins": orig,
-		"combatBonus":   0,
-		"save":          cloneSave(acc.Save),
-	})
+	resp := map[string]any{
+		"purchased":    true,
+		"bundleId":     bundle.ID,
+		"currency":     curr,
+		"grantedItems": granted,
+		"combatBonus":  0,
+		"save":         cloneSave(acc.Save),
+	}
+	if curr == "jades" {
+		resp["paidJades"] = price
+		resp["originalJades"] = orig
+	} else {
+		resp["paidCoins"] = price
+		resp["originalCoins"] = orig
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleShopBuyFestivalBox grants the player's explicitly chosen cosmetic from a deterministic CHOOSE_ONE box.
@@ -677,15 +779,53 @@ func applyOwnedCosmeticAutoEquipLocked(save *CloudSave, item ShopItem) {
 		save.EquippedFormationSigilID = item.ID
 	case "share_card_skin":
 		save.EquippedShareCardSkinID = item.ID
+	case "damage_skin":
+		save.EquippedDamageSkinID = item.ID
+	case "dlc":
+		if item.ID == "dlc_supporter_pack" {
+			// Steam / Overseas Supporter Pack deterministically grants 5 pure cosmetics (0 combat bonus)
+			for _, cid := range []string{"room_lantern_fest", "sigil_wuxing_gold", "card_frame_fortune", "vfx_dmg_gold_jade", "emote_coop_banter"} {
+				if !containsString(save.OwnedCosmetics, cid) {
+					save.OwnedCosmetics = append(save.OwnedCosmetics, cid)
+				}
+				if sub, ok := FindShopItem(cid); ok {
+					applyOwnedCosmeticAutoEquipLocked(save, sub)
+				}
+			}
+		}
 	}
 }
 
-// handleRoomCelebrate lets any party member cast a celebration firework in a co-op room (social emotion repeat buy).
+// handleRoomCelebrate lets any party member cast a Dual-Zero (0 probability, 0 coin minting) celebration in a co-op room.
 func (s *Server) handleRoomCelebrate(w http.ResponseWriter, r *http.Request, acc *PlayerAccount, code string) {
 	var req struct {
-		AutoBuy bool `json:"autoBuy"`
+		ItemID             string `json:"itemId"`
+		BlessingTemplateID int    `json:"blessingTemplateId"`
+		AutoBuy            bool   `json:"autoBuy"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	tier, ok := FindCelebrationTier(req.ItemID)
+	if !ok {
+		writeErr(w, http.StatusBadRequest, "unknown celebration firework tier")
+		return
+	}
+	if req.BlessingTemplateID < 0 || req.BlessingTemplateID >= len(BlessingTemplates) {
+		writeErr(w, http.StatusBadRequest, "invalid blessingTemplateId (must be 0..8)")
+		return
+	}
+	tplID := req.BlessingTemplateID
+	if tplID == 0 {
+		switch tier.Kind {
+		case "lion_dance":
+			tplID = 2
+		case "grand_sky":
+			tplID = 3
+		default:
+			tplID = 1
+		}
+	}
+	blessingText := BlessingTemplates[tplID]
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -706,27 +846,56 @@ func (s *Server) handleRoomCelebrate(w http.ResponseWriter, r *http.Request, acc
 		return
 	}
 
-	if acc.Save.CelebrationFireworks > 0 {
-		acc.Save.CelebrationFireworks--
+	if acc.Save.FireworkStock == nil {
+		acc.Save.FireworkStock = make(map[string]int)
+	}
+	if acc.Save.FireworkStock[tier.ItemID] > 0 {
+		acc.Save.FireworkStock[tier.ItemID]--
 	} else if req.AutoBuy {
-		if acc.Save.CosmeticCoins < FireworkPriceCoins {
-			writeErr(w, http.StatusBadRequest, fmt.Sprintf("need %d cosmeticCoins or 1 firework", FireworkPriceCoins))
+		if !ChannelComplianceFor(acc.Platform).IapAllowed {
+			writeErr(w, http.StatusForbidden, "IAP disabled in current channel compliance mode")
 			return
 		}
-		acc.Save.CosmeticCoins -= FireworkPriceCoins
+		if acc.Save.SpiritJades < tier.PriceJades {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("need %d spiritJades for %s (have %d)", tier.PriceJades, tier.Name, acc.Save.SpiritJades))
+			return
+		}
+		acc.Save.SpiritJades -= tier.PriceJades
 	} else {
-		writeErr(w, http.StatusBadRequest, "no party_firework_pack owned; buy one or pass autoBuy=true")
+		writeErr(w, http.StatusBadRequest, "no "+tier.ItemID+" owned; buy one or pass autoBuy=true")
 		return
 	}
 
+	// Deterministic permanent FortunePoints accumulation -> auto-unlocks milestone pure cosmetics (0 RNG!)
+	acc.Save.FortunePoints += tier.FortunePoints
+	newlyUnlocked := make([]string, 0)
+	for _, ms := range FortuneMilestones {
+		if acc.Save.FortunePoints >= ms.Points && !containsString(acc.Save.OwnedCosmetics, ms.RewardItemID) {
+			acc.Save.OwnedCosmetics = append(acc.Save.OwnedCosmetics, ms.RewardItemID)
+			if it, ok := FindShopItem(ms.RewardItemID); ok {
+				applyOwnedCosmeticAutoEquipLocked(&acc.Save, it)
+			}
+			newlyUnlocked = append(newlyUnlocked, ms.RewardItemID)
+		}
+	}
+
 	cel := RoomCelebration{
-		CelebrationID: "cel_" + randomHex(6),
-		CasterID:      acc.PlayerID,
-		CasterName:    acc.Nickname,
-		Label:         fmt.Sprintf("🧧 %s 燃放招财庆功礼炮 · 全队各领 +%d 纯外观币！", acc.Nickname, CelebrationRewardCoins),
-		RewardCoins:   CelebrationRewardCoins,
-		CreatedAtUnix: time.Now().Unix(),
-		ClaimedBy:     make([]string, 0),
+		CelebrationID:      "cel_" + randomHex(6),
+		ItemID:             tier.ItemID,
+		Kind:               tier.Kind,
+		CasterID:           acc.PlayerID,
+		CasterName:         acc.Nickname,
+		BlessingTemplateID: tplID,
+		BlessingText:       blessingText,
+		Label:              fmt.Sprintf("🧧 %s 施放【%s】·「%s」点击抱拳得%s！", acc.Nickname, tier.Name, blessingText, tier.VisualBuffName),
+		FortuneAwarded:     tier.FortunePoints,
+		RewardCoins:        0, // HARD DUAL-ZERO INVARIANT: 0 economic coin minting!
+		VisualBuffID:       tier.VisualBuffID,
+		VisualBuffName:     tier.VisualBuffName,
+		VisualBuffSecs:     tier.VisualBuffSecs,
+		CheerCount:         0,
+		CreatedAtUnix:      time.Now().Unix(),
+		ClaimedBy:          make([]string, 0),
 	}
 	rm.Celebrations = append(rm.Celebrations, cel)
 	if len(rm.Celebrations) > 5 {
@@ -736,14 +905,16 @@ func (s *Server) handleRoomCelebrate(w http.ResponseWriter, r *http.Request, acc
 	acc.Save.UpdatedAtUnix = time.Now().Unix()
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"celebration": cel,
-		"combatBonus": 0,
-		"room":        cloneRoom(rm),
-		"save":        cloneSave(acc.Save),
+		"celebration":              cel,
+		"totalFortunePoints":       acc.Save.FortunePoints,
+		"newlyUnlockedShowcaseIds": newlyUnlocked,
+		"combatBonus":              0,
+		"room":                     cloneRoom(rm),
+		"save":                     cloneSave(acc.Save),
 	})
 }
 
-// handleRoomCelebrateClaim lets room teammates claim small cosmetic coins (weekly account cap prevents farming).
+// handleRoomCelebrateClaim lets teammates cheer/touch lion head for a pure visual headdress buff (0 coins, 0 stats!).
 func (s *Server) handleRoomCelebrateClaim(w http.ResponseWriter, r *http.Request, acc *PlayerAccount, code string) {
 	var req struct {
 		CelebrationID string `json:"celebrationId"`
@@ -783,33 +954,514 @@ func (s *Server) handleRoomCelebrateClaim(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if containsString(target.ClaimedBy, acc.PlayerID) {
-		writeErr(w, http.StatusBadRequest, "already claimed this celebration")
+		writeErr(w, http.StatusBadRequest, "already cheered this celebration")
 		return
-	}
-	ensureWeeklyCountersLocked(&acc.Save, now)
-	remaining := WeeklyCelebrationCoinCap - acc.Save.WeeklyCelebrationCoins
-	if remaining <= 0 {
-		writeErr(w, http.StatusBadRequest, "weekly celebration coin cap reached (resets Monday 05:00 UTC+8)")
-		return
-	}
-	grant := target.RewardCoins
-	if grant > remaining {
-		grant = remaining
 	}
 	target.ClaimedBy = append(target.ClaimedBy, acc.PlayerID)
-	acc.Save.WeeklyCelebrationCoins += grant
-	acc.Save.CosmeticCoins += grant
+	target.CheerCount++
+	if caster, ok := s.players[target.CasterID]; ok {
+		caster.Save.CheerReceived++
+	}
+	expiresAt := now.Unix() + int64(target.VisualBuffSecs)
 	acc.Save.Version++
 	acc.Save.UpdatedAtUnix = now.Unix()
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"claimed":               true,
-		"rewardCoins":           grant,
-		"weeklyClaimedTotal":    acc.Save.WeeklyCelebrationCoins,
-		"weeklyCap":             WeeklyCelebrationCoinCap,
-		"combatBonus":           0,
-		"save":                  cloneSave(acc.Save),
+		"claimed":                 true,
+		"rewardCoins":             0, // HARD DUAL-ZERO INVARIANT: 0 economic farming!
+		"visualBuffId":            target.VisualBuffID,
+		"visualBuffName":          target.VisualBuffName,
+		"visualBuffExpiresAtUnix": expiresAt,
+		"cheerCount":              target.CheerCount,
+		"combatBonus":             0,
+		"save":                    cloneSave(acc.Save),
 	})
+}
+
+// handleShopTopup credits official fixed-price Spirit Jades (strictly gated by ChannelCompliance.IapAllowed).
+func (s *Server) handleShopTopup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	acc := s.authPlayer(r)
+	if acc == nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !ChannelComplianceFor(acc.Platform).IapAllowed {
+		writeErr(w, http.StatusForbidden, "IAP top-up disabled in current channel compliance mode")
+		return
+	}
+	var req struct {
+		PackID string `json:"packId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	pack, ok := FindJadeTopupPack(req.PackID)
+	if !ok || pack.CombatBonus != 0 {
+		writeErr(w, http.StatusNotFound, "topup pack not found")
+		return
+	}
+	s.mu.Lock()
+	acc.Save.SpiritJades += pack.Jades
+	acc.Save.Version++
+	acc.Save.UpdatedAtUnix = time.Now().Unix()
+	s.saveToDiskLocked()
+	snap := cloneSave(acc.Save)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"credited":    true,
+		"pack":        pack,
+		"spiritJades": snap.SpiritJades,
+		"combatBonus": 0,
+		"save":        snap,
+	})
+}
+
+// handleInternalGiftRevoke revokes a gifted cosmetic from recipient on black-card payment chargeback (xuanming B2-3).
+func (s *Server) handleInternalGiftRevoke(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if !hmac.Equal([]byte(r.Header.Get("X-Huli-Secret")), []byte(s.cfg.SharedSecret)) {
+		writeErr(w, http.StatusUnauthorized, "invalid internal secret")
+		return
+	}
+	var req struct {
+		GiftID string `json:"giftId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.giftLogs[req.GiftID]
+	if !ok {
+		writeErr(w, http.StatusNotFound, "gift record not found")
+		return
+	}
+	if rec.Revoked {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "already_revoked", "gift": rec})
+		return
+	}
+	rec.Revoked = true
+	rec.RevokedAtUnix = time.Now().Unix()
+	if recipient, ok := s.players[rec.RecipientID]; ok {
+		kept := make([]string, 0, len(recipient.Save.OwnedCosmetics))
+		for _, id := range recipient.Save.OwnedCosmetics {
+			if id != rec.ItemID {
+				kept = append(kept, id)
+			}
+		}
+		recipient.Save.OwnedCosmetics = kept
+		if recipient.Save.EquippedSkinID == rec.ItemID {
+			recipient.Save.EquippedSkinID = ""
+		}
+		if recipient.Save.EquippedRoomThemeID == rec.ItemID {
+			recipient.Save.EquippedRoomThemeID = ""
+		}
+		if recipient.Save.EquippedFormationSigilID == rec.ItemID {
+			recipient.Save.EquippedFormationSigilID = ""
+		}
+		if recipient.Save.EquippedShareCardSkinID == rec.ItemID {
+			recipient.Save.EquippedShareCardSkinID = ""
+		}
+		if recipient.Save.EquippedEmotePackID == rec.ItemID {
+			recipient.Save.EquippedEmotePackID = ""
+		}
+		if recipient.Save.EquippedDamageSkinID == rec.ItemID {
+			recipient.Save.EquippedDamageSkinID = ""
+		}
+		for i := range recipient.Save.PassVolumes {
+			if recipient.Save.PassVolumes[i].PassID == rec.ItemID {
+				recipient.Save.PassVolumes[i].Owned = false
+			}
+		}
+		syncLegacyPassFieldsLocked(&recipient.Save)
+		recipient.Save.Version++
+		recipient.Save.UpdatedAtUnix = time.Now().Unix()
+	}
+	s.saveToDiskLocked()
+	writeJSON(w, http.StatusOK, map[string]any{"status": "revoked", "gift": rec})
+}
+
+// handleLoadoutPresetUnlock permanently buys +1 loadout preset slot (60 jades, never monthly rent, never locks).
+func (s *Server) handleLoadoutPresetUnlock(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	acc := s.authPlayer(r)
+	if acc == nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !ChannelComplianceFor(acc.Platform).IapAllowed {
+		writeErr(w, http.StatusForbidden, "IAP disabled in current channel compliance mode")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if acc.Save.ExtraLoadoutSlots >= MaxExtraLoadoutSlots {
+		writeErr(w, http.StatusBadRequest, "already reached max permanent loadout preset slots (6)")
+		return
+	}
+	if acc.Save.SpiritJades < LoadoutSlotPriceJades {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("need %d spiritJades to unlock permanent slot (have %d)", LoadoutSlotPriceJades, acc.Save.SpiritJades))
+		return
+	}
+	acc.Save.SpiritJades -= LoadoutSlotPriceJades
+	acc.Save.ExtraLoadoutSlots++
+	acc.Save.Version++
+	acc.Save.UpdatedAtUnix = time.Now().Unix()
+	s.saveToDiskLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"unlocked":       true,
+		"totalSlots":     FreeLoadoutSlots + acc.Save.ExtraLoadoutSlots,
+		"neverExpires":   true,
+		"combatBonus":    0,
+		"save":           cloneSave(acc.Save),
+	})
+}
+
+func (s *Server) handleLoadoutPresetSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	acc := s.authPlayer(r)
+	if acc == nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req LoadoutPreset
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if err := ValidateLoadout(req.OpeningSkillID, req.Passive1ID, req.Passive2ID); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.SpiritID == "" {
+		req.SpiritID = acc.Save.EquippedSpiritID
+	}
+	req.FormationID = FindFormationMeta(req.FormationID).ID
+	if strings.TrimSpace(req.Name) == "" {
+		req.Name = fmt.Sprintf("方案 %d", req.SlotIndex)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	maxSlots := FreeLoadoutSlots + acc.Save.ExtraLoadoutSlots
+	if req.SlotIndex < 1 || req.SlotIndex > maxSlots {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("slotIndex must be 1..%d", maxSlots))
+		return
+	}
+	replaced := false
+	for i := range acc.Save.LoadoutPresets {
+		if acc.Save.LoadoutPresets[i].SlotIndex == req.SlotIndex {
+			acc.Save.LoadoutPresets[i] = req
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		acc.Save.LoadoutPresets = append(acc.Save.LoadoutPresets, req)
+	}
+	acc.Save.Version++
+	acc.Save.UpdatedAtUnix = time.Now().Unix()
+	s.saveToDiskLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"saved":      true,
+		"preset":     req,
+		"totalSlots": maxSlots,
+		"save":       cloneSave(acc.Save),
+	})
+}
+
+func (s *Server) handleLoadoutPresetApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	acc := s.authPlayer(r)
+	if acc == nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req struct {
+		SlotIndex int `json:"slotIndex"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var found *LoadoutPreset
+	for i := range acc.Save.LoadoutPresets {
+		if acc.Save.LoadoutPresets[i].SlotIndex == req.SlotIndex {
+			found = &acc.Save.LoadoutPresets[i]
+			break
+		}
+	}
+	if found == nil {
+		writeErr(w, http.StatusNotFound, "loadout preset slot empty")
+		return
+	}
+	acc.Save.EquippedSpiritID = found.SpiritID
+	for i := range acc.Save.Spirits {
+		if acc.Save.Spirits[i].SpiritID == found.SpiritID {
+			acc.Save.Spirits[i].OpeningSkillID = found.OpeningSkillID
+			acc.Save.Spirits[i].Passive1ID = found.Passive1ID
+			acc.Save.Spirits[i].Passive2ID = found.Passive2ID
+			break
+		}
+	}
+	acc.Save.Version++
+	acc.Save.UpdatedAtUnix = time.Now().Unix()
+	s.saveToDiskLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"applied": true,
+		"preset":  *found,
+		"save":    cloneSave(acc.Save),
+	})
+}
+
+// handleReplayFavorite pins or unpins a battle highlight permanently in the player's FavoriteReplays shelf.
+func (s *Server) handleReplayFavorite(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	acc := s.authPlayer(r)
+	if acc == nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req struct {
+		BattleID string `json:"battleId"`
+		Unpin    bool   `json:"unpin"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if req.Unpin {
+		kept := make([]BattleHighlight, 0, len(acc.Save.FavoriteReplays))
+		for _, h := range acc.Save.FavoriteReplays {
+			if h.BattleID != req.BattleID {
+				kept = append(kept, h)
+			}
+		}
+		acc.Save.FavoriteReplays = kept
+		acc.Save.Version++
+		s.saveToDiskLocked()
+		writeJSON(w, http.StatusOK, map[string]any{"pinned": false, "save": cloneSave(acc.Save)})
+		return
+	}
+	for _, h := range acc.Save.FavoriteReplays {
+		if h.BattleID == req.BattleID {
+			writeJSON(w, http.StatusOK, map[string]any{"pinned": true, "alreadyPinned": true, "save": cloneSave(acc.Save)})
+			return
+		}
+	}
+	maxFav := FreeFavoriteReplays + acc.Save.ExtraReplaySlots
+	if len(acc.Save.FavoriteReplays) >= maxFav {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("favorite replay capacity reached (%d); unpin one or expand slots", maxFav))
+		return
+	}
+	var target *BattleHighlight
+	for i := range acc.Save.RecentReplays {
+		if acc.Save.RecentReplays[i].BattleID == req.BattleID {
+			target = &acc.Save.RecentReplays[i]
+			break
+		}
+	}
+	if target == nil {
+		writeErr(w, http.StatusNotFound, "battle highlight not found in recent battles")
+		return
+	}
+	acc.Save.FavoriteReplays = append(acc.Save.FavoriteReplays, *target)
+	acc.Save.Version++
+	acc.Save.UpdatedAtUnix = time.Now().Unix()
+	s.saveToDiskLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pinned":      true,
+		"highlight":   *target,
+		"capacity":    maxFav,
+		"combatBonus": 0,
+		"save":        cloneSave(acc.Save),
+	})
+}
+
+func (s *Server) handleReplayUnlockSlots(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	acc := s.authPlayer(r)
+	if acc == nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !ChannelComplianceFor(acc.Platform).IapAllowed {
+		writeErr(w, http.StatusForbidden, "IAP disabled in current channel compliance mode")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if acc.Save.ExtraReplaySlots >= MaxReplayExpansions*ReplayExpandStep {
+		writeErr(w, http.StatusBadRequest, "already reached max favorite replay capacity (25)")
+		return
+	}
+	if acc.Save.SpiritJades < ReplaySlotPriceJades {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("need %d spiritJades (have %d)", ReplaySlotPriceJades, acc.Save.SpiritJades))
+		return
+	}
+	acc.Save.SpiritJades -= ReplaySlotPriceJades
+	acc.Save.ExtraReplaySlots += ReplayExpandStep
+	acc.Save.Version++
+	acc.Save.UpdatedAtUnix = time.Now().Unix()
+	s.saveToDiskLocked()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"expanded":    true,
+		"capacity":    FreeFavoriteReplays + acc.Save.ExtraReplaySlots,
+		"combatBonus": 0,
+		"save":        cloneSave(acc.Save),
+	})
+}
+
+func (s *Server) handleSpiritChronicle(w http.ResponseWriter, r *http.Request) {
+	var owned []string
+	if acc := s.authPlayer(r); acc != nil {
+		s.mu.RLock()
+		owned = append([]string(nil), acc.Save.OwnedCosmetics...)
+		s.mu.RUnlock()
+	}
+	collectedSkins := 0
+	for _, entry := range SpiritChronicleCatalog {
+		if containsString(owned, entry.SkinID) {
+			collectedSkins++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"entries":         SpiritChronicleCatalog,
+		"collectedSkins":  collectedSkins,
+		"totalSkins":      len(SpiritChronicleCatalog),
+		"seriesCompleted": collectedSkins == len(SpiritChronicleCatalog),
+		"combatBonus":     0,
+	})
+}
+
+// handleRoomAIConfig lets room host add or customize AI companions' spirit, loadout & tactical stance (solo commander mode!).
+func (s *Server) handleRoomAIConfig(w http.ResponseWriter, r *http.Request, acc *PlayerAccount, code string) {
+	var req struct {
+		AIPlayerID     string `json:"aiPlayerId"` // empty = add new AI companion up to MaxPlayersPerRoom
+		SpiritID       string `json:"spiritId"`
+		OpeningSkillID string `json:"openingSkillId"`
+		Passive1ID     string `json:"passive1Id"`
+		Passive2ID     string `json:"passive2Id"`
+		AIStance       string `json:"aiStance"` // balanced, aggressive, defensive
+		Remove         bool   `json:"remove"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rm, ok := s.rooms[code]
+	if !ok {
+		writeErr(w, http.StatusNotFound, "room not found")
+		return
+	}
+	if rm.Status != "waiting" {
+		writeErr(w, http.StatusConflict, "cannot configure AI after battle started")
+		return
+	}
+	if rm.HostPlayerID != acc.PlayerID {
+		writeErr(w, http.StatusForbidden, "only room host can configure AI companions")
+		return
+	}
+	if req.Remove && req.AIPlayerID != "" {
+		kept := make([]RoomMember, 0, len(rm.Members))
+		for _, m := range rm.Members {
+			if m.IsAI && m.PlayerID == req.AIPlayerID {
+				continue
+			}
+			kept = append(kept, m)
+		}
+		rm.Members = kept
+		writeJSON(w, http.StatusOK, cloneRoom(rm))
+		return
+	}
+	stance := req.AIStance
+	if stance != "aggressive" && stance != "defensive" {
+		stance = "balanced"
+	}
+	meta := FindSpiritMeta(req.SpiritID)
+	openID := req.OpeningSkillID
+	if openID == "" {
+		openID = meta.DefaultOpening
+	}
+	p1 := req.Passive1ID
+	if p1 == "" {
+		p1 = meta.DefaultPassive1
+	}
+	p2 := req.Passive2ID
+	if p2 == "" {
+		p2 = meta.DefaultPassive2
+	}
+	if err := ValidateLoadout(openID, p1, p2); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.AIPlayerID != "" {
+		for i := range rm.Members {
+			if rm.Members[i].IsAI && rm.Members[i].PlayerID == req.AIPlayerID {
+				rm.Members[i].SpiritID = meta.ID
+				rm.Members[i].Nickname = meta.Name + "(灵偶)"
+				rm.Members[i].OpeningSkillID = openID
+				rm.Members[i].Passive1ID = p1
+				rm.Members[i].Passive2ID = p2
+				rm.Members[i].AIStance = stance
+				writeJSON(w, http.StatusOK, cloneRoom(rm))
+				return
+			}
+		}
+		writeErr(w, http.StatusNotFound, "AI companion not found in room")
+		return
+	}
+	if len(rm.Members) >= MaxPlayersPerRoom {
+		writeErr(w, http.StatusConflict, fmt.Sprintf("room full (max %d)", MaxPlayersPerRoom))
+		return
+	}
+	hostLvl := 1
+	if len(rm.Members) > 0 && rm.Members[0].SpiritLevel > 0 {
+		hostLvl = rm.Members[0].SpiritLevel
+	}
+	rm.Members = append(rm.Members, RoomMember{
+		PlayerID:       "ai_cfg_" + randomHex(4),
+		Nickname:       meta.Name + "(灵偶)",
+		SpiritID:       meta.ID,
+		SpiritLevel:    hostLvl,
+		OpeningSkillID: openID,
+		Passive1ID:     p1,
+		Passive2ID:     p2,
+		AIStance:       stance,
+		Ready:          true,
+		IsAI:           true,
+	})
+	writeJSON(w, http.StatusOK, cloneRoom(rm))
 }
 
 // handleChallengesRoot handles GET /api/challenges (list recent cards) and POST /api/challenges/create.

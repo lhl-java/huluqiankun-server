@@ -43,6 +43,7 @@ type CloudSave struct {
 	UpdatedAtUnix            int64                `json:"updatedAtUnix"`
 	SpiritShards             int                  `json:"spiritShards"`
 	CosmeticCoins            int                  `json:"cosmeticCoins"`
+	SpiritJades              int                  `json:"spiritJades"` // Official real-currency Spirit Jades (1 CNY = 10 jades, isolated from free coins!)
 	PassOwned                bool                 `json:"passOwned"`
 	PassXP                   int                  `json:"passXp"`
 	PassClaimedTier          int                  `json:"passClaimedTier"`
@@ -56,7 +57,16 @@ type CloudSave struct {
 	EquippedEmotePackID      string               `json:"equippedEmotePackId"`
 	EquippedFormationSigilID string               `json:"equippedFormationSigilId"`
 	EquippedShareCardSkinID  string               `json:"equippedShareCardSkinId"`
+	EquippedDamageSkinID     string               `json:"equippedDamageSkinId"`
+	FortunePoints            int                  `json:"fortunePoints"` // Permanent never-resetting celebration fortune points
+	CheerReceived            int                  `json:"cheerReceived"` // Cumulative teammate cheers on celebrations
 	CelebrationFireworks     int                  `json:"celebrationFireworks"`
+	FireworkStock            map[string]int       `json:"fireworkStock"`
+	ExtraLoadoutSlots        int                  `json:"extraLoadoutSlots"` // Buy-once permanent extra loadout slots (0..4; total 2..6)
+	LoadoutPresets           []LoadoutPreset      `json:"loadoutPresets"`
+	ExtraReplaySlots         int                  `json:"extraReplaySlots"` // Buy-once permanent extra favorite replay slots (0..20; total 5..25)
+	RecentReplays            []BattleHighlight    `json:"recentReplays"`
+	FavoriteReplays          []BattleHighlight    `json:"favoriteReplays"`
 	OwnedCosmetics           []string             `json:"ownedCosmetics"`
 	UsedFreeTrials           []string             `json:"usedFreeTrials"`
 	ActiveTrials             []CosmeticTrial      `json:"activeTrials"`
@@ -90,6 +100,8 @@ type RoomMember struct {
 	EquippedRoomThemeID string `json:"equippedRoomThemeId"`
 	EquippedEmotePackID string `json:"equippedEmotePackId"`
 	FormationSigilID    string `json:"formationSigilId"`
+	DamageSkinID        string `json:"damageSkinId"`
+	AIStance            string `json:"aiStance"` // balanced, aggressive, defensive
 	AdFreeOwned         bool   `json:"adFreeOwned"`
 	Ready               bool   `json:"ready"`
 	IsAI                bool   `json:"isAi"`
@@ -128,6 +140,7 @@ type Server struct {
 	battleRecords  map[string]BattleWinRecord
 	challengeCards map[string]*ChallengeCard
 	challengeOrder []string
+	giftLogs       map[string]*GiftRecord
 	httpCli        *http.Client
 }
 
@@ -157,6 +170,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		battleRecords:  make(map[string]BattleWinRecord),
 		challengeCards: make(map[string]*ChallengeCard),
 		challengeOrder: make([]string, 0),
+		giftLogs:       make(map[string]*GiftRecord),
 		httpCli:        &http.Client{Timeout: 6 * time.Second},
 	}
 	s.loadFromDisk()
@@ -172,8 +186,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/spirits", s.handleSpirits)
 	mux.HandleFunc("/api/spirits/upgrade", s.handleSpiritUpgrade)
 	mux.HandleFunc("/api/spirits/loadout", s.handleSpiritLoadout)
+	mux.HandleFunc("/api/spirits/chronicle", s.handleSpiritChronicle)
+	mux.HandleFunc("/api/loadout/presets/unlock", s.handleLoadoutPresetUnlock)
+	mux.HandleFunc("/api/loadout/presets/save", s.handleLoadoutPresetSave)
+	mux.HandleFunc("/api/loadout/presets/apply", s.handleLoadoutPresetApply)
+	mux.HandleFunc("/api/replays/favorite", s.handleReplayFavorite)
+	mux.HandleFunc("/api/replays/unlock-slots", s.handleReplayUnlockSlots)
 	mux.HandleFunc("/api/cosmetics/trial", s.handleCosmeticTrial)
 	mux.HandleFunc("/api/shop/catalog", s.handleShopCatalog)
+	mux.HandleFunc("/api/shop/topup", s.handleShopTopup)
 	mux.HandleFunc("/api/shop/purchase", s.handleShopPurchase)
 	mux.HandleFunc("/api/shop/buy-bundle", s.handleShopBuyBundle)
 	mux.HandleFunc("/api/shop/buy-festival-box", s.handleShopBuyFestivalBox)
@@ -194,6 +215,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/challenges", s.handleChallengesRoot)
 	mux.HandleFunc("/api/challenges/", s.handleChallengeAction)
 	mux.HandleFunc("/internal/settlement", s.handleSettlementCallback)
+	mux.HandleFunc("/internal/gift-revoke", s.handleInternalGiftRevoke)
 	return corsMiddleware(mux)
 }
 
@@ -478,13 +500,17 @@ func (s *Server) handleShopCatalog(w http.ResponseWriter, r *http.Request) {
 		s.mu.RUnlock()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"policy":        DefaultFairPlayPolicy(),
-		"compliance":    ChannelComplianceFor(platform),
-		"items":         FairShopCatalog,
-		"passTiers":     NeverExpirePassTiers,
-		"bookshelf":     PassBookshelfCatalog,
-		"bundles":       buildBundleQuotes(owned),
-		"festivalBoxes": buildFestivalBoxes(time.Now().Unix()),
+		"policy":            DefaultFairPlayPolicy(),
+		"compliance":        ChannelComplianceFor(platform),
+		"items":             FairShopCatalog,
+		"topupPacks":        JadeTopupCatalog,
+		"celebrationTiers":  CelebrationTierCatalog,
+		"fortuneMilestones": FortuneMilestones,
+		"blessingTemplates": BlessingTemplates,
+		"passTiers":         NeverExpirePassTiers,
+		"bookshelf":         PassBookshelfCatalog,
+		"bundles":           buildBundleQuotes(owned),
+		"festivalBoxes":     buildFestivalBoxes(time.Now().Unix()),
 	})
 }
 
@@ -514,31 +540,76 @@ func (s *Server) handleShopPurchase(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "shop item not found")
 		return
 	}
-	// Hard runtime guard: zero P2W and zero gacha
+	// Hard runtime guard: zero P2W, zero gacha, and milestone-only items cannot be bought directly
 	if item.CombatBonus != 0 || item.IsGacha {
 		writeErr(w, http.StatusForbidden, "item violates zero Pay-to-Win policy")
+		return
+	}
+	if item.PriceJades >= 9999 {
+		writeErr(w, http.StatusForbidden, "fortune milestone cosmetic unlocks automatically via cumulative FortunePoints")
 		return
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Repeatable social celebration firework consumable (0 combat power!)
+	// Repeatable Dual-Zero social celebration firework consumable (0 combat power, real jades only!)
 	if item.Category == "celebration_firework" {
-		if acc.Save.CosmeticCoins < item.PriceCoins {
-			writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient cosmeticCoins (need %d, have %d)", item.PriceCoins, acc.Save.CosmeticCoins))
+		if acc.Save.SpiritJades < item.PriceJades {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient spiritJades (need %d, have %d)", item.PriceJades, acc.Save.SpiritJades))
 			return
 		}
-		acc.Save.CosmeticCoins -= item.PriceCoins
+		acc.Save.SpiritJades -= item.PriceJades
+		if acc.Save.FireworkStock == nil {
+			acc.Save.FireworkStock = make(map[string]int)
+		}
+		acc.Save.FireworkStock[item.ID]++
 		acc.Save.CelebrationFireworks++
 		acc.Save.Version++
 		acc.Save.UpdatedAtUnix = time.Now().Unix()
 		s.saveToDiskLocked()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"purchased":   true,
+			"currency":    "jades",
+			"paidJades":   item.PriceJades,
 			"combatBonus": 0,
 			"item":        item,
 			"save":        cloneSave(acc.Save),
 		})
+		return
+	}
+	// Buy-once permanent convenience slots (delegate cleanly to slot caps)
+	if item.Category == "loadout_slot" {
+		if acc.Save.ExtraLoadoutSlots >= MaxExtraLoadoutSlots {
+			writeErr(w, http.StatusBadRequest, "already reached max permanent loadout slots")
+			return
+		}
+		if acc.Save.SpiritJades < item.PriceJades {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient spiritJades (need %d, have %d)", item.PriceJades, acc.Save.SpiritJades))
+			return
+		}
+		acc.Save.SpiritJades -= item.PriceJades
+		acc.Save.ExtraLoadoutSlots++
+		acc.Save.Version++
+		acc.Save.UpdatedAtUnix = time.Now().Unix()
+		s.saveToDiskLocked()
+		writeJSON(w, http.StatusOK, map[string]any{"purchased": true, "currency": "jades", "paidJades": item.PriceJades, "combatBonus": 0, "item": item, "save": cloneSave(acc.Save)})
+		return
+	}
+	if item.Category == "replay_slot" {
+		if acc.Save.ExtraReplaySlots >= MaxReplayExpansions*ReplayExpandStep {
+			writeErr(w, http.StatusBadRequest, "already reached max favorite replay capacity")
+			return
+		}
+		if acc.Save.SpiritJades < item.PriceJades {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient spiritJades (need %d, have %d)", item.PriceJades, acc.Save.SpiritJades))
+			return
+		}
+		acc.Save.SpiritJades -= item.PriceJades
+		acc.Save.ExtraReplaySlots += ReplayExpandStep
+		acc.Save.Version++
+		acc.Save.UpdatedAtUnix = time.Now().Unix()
+		s.saveToDiskLocked()
+		writeJSON(w, http.StatusOK, map[string]any{"purchased": true, "currency": "jades", "paidJades": item.PriceJades, "combatBonus": 0, "item": item, "save": cloneSave(acc.Save)})
 		return
 	}
 
@@ -551,7 +622,18 @@ func (s *Server) handleShopPurchase(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if item.PriceCoins > 0 {
+	// Dual-currency physical isolation: jade-only items strictly charge real SpiritJades (never free coins!)
+	paidCurrency := item.Currency
+	if paidCurrency == "" {
+		paidCurrency = "coins"
+	}
+	if paidCurrency == "jades" {
+		if acc.Save.SpiritJades < item.PriceJades {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient spiritJades (need %d, have %d; top up via /api/shop/topup)", item.PriceJades, acc.Save.SpiritJades))
+			return
+		}
+		acc.Save.SpiritJades -= item.PriceJades
+	} else if item.PriceCoins > 0 {
 		if acc.Save.CosmeticCoins < item.PriceCoins {
 			writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient cosmeticCoins (need %d, have %d)", item.PriceCoins, acc.Save.CosmeticCoins))
 			return
@@ -565,6 +647,7 @@ func (s *Server) handleShopPurchase(w http.ResponseWriter, r *http.Request) {
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"purchased":   true,
+		"currency":    paidCurrency,
 		"combatBonus": 0,
 		"item":        item,
 		"save":        cloneSave(acc.Save),
@@ -644,22 +727,40 @@ func (s *Server) handleShopGift(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "recipient already owns this cosmetic")
 		return
 	}
-	if sender.Save.CosmeticCoins < item.PriceCoins {
-		writeErr(w, http.StatusBadRequest, "insufficient cosmeticCoins for gift")
+	// Anti-alt-farming & anti-black-card rule: gifting requires real SpiritJades and writes an auditable GiftRecord!
+	giftCost := item.PriceJades
+	if giftCost <= 0 {
+		writeErr(w, http.StatusBadRequest, "item is not eligible for real-jade gifting")
 		return
 	}
-	sender.Save.CosmeticCoins -= item.PriceCoins
+	if sender.Save.SpiritJades < giftCost {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient spiritJades for gift (need %d, have %d)", giftCost, sender.Save.SpiritJades))
+		return
+	}
+	sender.Save.SpiritJades -= giftCost
 	recipient.Save.OwnedCosmetics = append(recipient.Save.OwnedCosmetics, item.ID)
 	applyOwnedCosmeticAutoEquipLocked(&recipient.Save, item)
+	giftID := "gift_" + randomHex(6)
+	rec := &GiftRecord{
+		GiftID:        giftID,
+		SenderID:      sender.PlayerID,
+		RecipientID:   recipient.PlayerID,
+		ItemID:        item.ID,
+		PaidJades:     giftCost,
+		CreatedAtUnix: time.Now().Unix(),
+	}
+	s.giftLogs[giftID] = rec
 	recipient.Save.Version++
 	sender.Save.Version++
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gifted":         true,
+		"giftId":         giftID,
 		"itemId":         item.ID,
 		"targetPlayerId": recipient.PlayerID,
+		"paidJades":      giftCost,
 		"combatBonus":    0,
-		"senderCoins":    sender.Save.CosmeticCoins,
+		"senderJades":    sender.Save.SpiritJades,
 	})
 }
 
@@ -983,6 +1084,9 @@ func (s *Server) handleRoomAction(w http.ResponseWriter, r *http.Request) {
 	case "celebrate":
 		s.handleRoomCelebrate(w, r, acc, code)
 		return
+	case "ai-config":
+		s.handleRoomAIConfig(w, r, acc, code)
+		return
 	case "join":
 		var req struct {
 			SpiritID string `json:"spiritId"`
@@ -1142,6 +1246,8 @@ func (s *Server) createBattleOnServer(rm *CoopRoom) (string, string, []battleTic
 		EquippedSkinID   string `json:"equippedSkinId"`
 		FormationSigilID string `json:"formationSigilId"`
 		EmotePackID      string `json:"emotePackId"`
+		DamageSkinID     string `json:"damageSkinId"`
+		AIStance         string `json:"aiStance"`
 		AdFreeOwned      bool   `json:"adFreeOwned"`
 		IsAI             bool   `json:"isAi"`
 	}
@@ -1158,6 +1264,8 @@ func (s *Server) createBattleOnServer(rm *CoopRoom) (string, string, []battleTic
 			EquippedSkinID:   m.EquippedSkinID,
 			FormationSigilID: m.FormationSigilID,
 			EmotePackID:      m.EquippedEmotePackID,
+			DamageSkinID:     m.DamageSkinID,
+			AIStance:         m.AIStance,
 			AdFreeOwned:      m.AdFreeOwned,
 			IsAI:             m.IsAI,
 		})
@@ -1359,6 +1467,27 @@ func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request
 			unlockAchievement(&acc.Save, "vow_record_breaker")
 		}
 
+		// Append recent battle highlight (ring buffer of 10) for permanent favorite pinning
+		hl := BattleHighlight{
+			BattleID:        payload.BattleID,
+			RegionID:        payload.RegionID,
+			FormationID:     payload.FormationID,
+			WeeklyAffixID:   payload.WeeklyAffixID,
+			VowMask:         payload.VowMask,
+			VowCount:        payload.VowCount,
+			TotalHeroTurns:  payload.TotalHeroTurns,
+			WavesCleared:    payload.WavesCleared,
+			Result:          payload.Result,
+			MvpPlayerID:     payload.MvpPlayerID,
+			PartySize:       len(payload.Players),
+			ShareSummary:    fmt.Sprintf("【战报】%s · %s · %d波/%d手 · %d人队", payload.RegionID, payload.Result, payload.WavesCleared, payload.TotalHeroTurns, len(payload.Players)),
+			CompletedAtUnix: time.Now().Unix(),
+		}
+		acc.Save.RecentReplays = append(acc.Save.RecentReplays, hl)
+		if len(acc.Save.RecentReplays) > 10 {
+			acc.Save.RecentReplays = acc.Save.RecentReplays[len(acc.Save.RecentReplays)-10:]
+		}
+
 		acc.Save.Version++
 		acc.Save.UpdatedAtUnix = time.Now().Unix()
 		updatedPlayers = append(updatedPlayers, acc.PlayerID)
@@ -1421,7 +1550,7 @@ func memberFromAccount(acc *PlayerAccount, spiritID string, ready bool) RoomMemb
 		spiritID = "char_001"
 	}
 	spProg := spiritProgressOf(acc.Save, spiritID)
-	skinID, roomThemeID, sigilID, emoteID := resolveEffectiveVisuals(acc.Save, time.Now().Unix())
+	skinID, roomThemeID, sigilID, emoteID, damageSkinID := resolveEffectiveVisuals(acc.Save, time.Now().Unix())
 	return RoomMember{
 		PlayerID:            acc.PlayerID,
 		Nickname:            acc.Nickname,
@@ -1434,6 +1563,7 @@ func memberFromAccount(acc *PlayerAccount, spiritID string, ready bool) RoomMemb
 		EquippedRoomThemeID: roomThemeID,
 		EquippedEmotePackID: emoteID,
 		FormationSigilID:    sigilID,
+		DamageSkinID:        damageSkinID,
 		AdFreeOwned:         acc.Save.AdFreeOwned,
 		Ready:               ready,
 	}
@@ -1481,10 +1611,15 @@ func defaultCloudSave() CloudSave {
 		Version:              1,
 		UpdatedAtUnix:        time.Now().Unix(),
 		SpiritShards:         120,
-		CosmeticCoins:        300, // Starter welcome coins so players can experience pure-cosmetic shop immediately
+		CosmeticCoins:        300, // Starter welcome coins for basic free cosmetics
+		SpiritJades:          0,   // Dual-currency isolation: real jades start at 0 until official top-up!
 		ActivePassID:         "pass_spring_journey",
 		PassVolumes:          make([]PassVolumeProgress, 0, len(PassBookshelfCatalog)),
 		EquippedSpiritID:     "char_001",
+		FireworkStock:        make(map[string]int),
+		LoadoutPresets:       make([]LoadoutPreset, 0),
+		RecentReplays:        make([]BattleHighlight, 0),
+		FavoriteReplays:      make([]BattleHighlight, 0),
 		OwnedCosmetics:       make([]string, 0),
 		UsedFreeTrials:       make([]string, 0),
 		ActiveTrials:         make([]CosmeticTrial, 0),
@@ -1498,6 +1633,22 @@ func defaultCloudSave() CloudSave {
 
 func cloneSave(in CloudSave) CloudSave {
 	out := in
+	out.FireworkStock = make(map[string]int, len(in.FireworkStock))
+	for k, v := range in.FireworkStock {
+		out.FireworkStock[k] = v
+	}
+	out.LoadoutPresets = append([]LoadoutPreset{}, in.LoadoutPresets...)
+	if out.LoadoutPresets == nil {
+		out.LoadoutPresets = make([]LoadoutPreset, 0)
+	}
+	out.RecentReplays = append([]BattleHighlight{}, in.RecentReplays...)
+	if out.RecentReplays == nil {
+		out.RecentReplays = make([]BattleHighlight, 0)
+	}
+	out.FavoriteReplays = append([]BattleHighlight{}, in.FavoriteReplays...)
+	if out.FavoriteReplays == nil {
+		out.FavoriteReplays = make([]BattleHighlight, 0)
+	}
 	out.OwnedCosmetics = append([]string{}, in.OwnedCosmetics...)
 	if out.OwnedCosmetics == nil {
 		out.OwnedCosmetics = make([]string, 0)

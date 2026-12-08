@@ -26,10 +26,12 @@ func DefaultFairPlayPolicy() FairPlayPolicy {
 type ShopItem struct {
 	ID               string `json:"id"`
 	Name             string `json:"name"`
-	Category         string `json:"category"`         // dlc, ad_free_card, skin, room_theme, resonance_fx, banner, mvp_pose, avatar_frame, emote_pack, pass
-	Tier             string `json:"tier"`             // pc_console_dlc, minigame_web, cosmetic, never_expire_pass
-	PriceCoins       int    `json:"priceCoins"`       // cosmetic coins earned in-game or fixed-price direct purchase
-	PriceCNY         int    `json:"priceCny"`         // fen (0 means free/coin-purchasable, or fixed transparent price)
+	Category         string `json:"category"`         // dlc, ad_free_card, skin, room_theme, resonance_fx, damage_skin, banner, mvp_pose, avatar_frame, emote_pack, formation_sigil, share_card_skin, pass, celebration_firework, loadout_slot, replay_slot
+	Tier             string `json:"tier"`             // pc_console_dlc, minigame_web, cosmetic, never_expire_pass, convenience_perm
+	Currency         string `json:"currency"`         // "coins" (free-earnable) or "jades" (real top-up / official IAP, 1 CNY = 10 jades)
+	PriceCoins       int    `json:"priceCoins"`       // cosmetic coins earned in-game (0 for real-currency-only items)
+	PriceJades       int    `json:"priceJades"`       // official Spirit Jades (real currency, never minted by free passes/fireworks)
+	PriceCNY         int    `json:"priceCny"`         // fen (transparent fixed price)
 	CombatBonus      int    `json:"combatBonus"`      // HARD INVARIANT: MUST BE 0
 	IsGacha          bool   `json:"isGacha"`          // HARD INVARIANT: MUST BE FALSE
 	TeamSharedVisual bool   `json:"teamSharedVisual"` // True if whole party sees theme/effect
@@ -38,6 +40,45 @@ type ShopItem struct {
 	Giftable         bool   `json:"giftable"`
 	IconKey          string `json:"iconKey"`
 	Description      string `json:"description"`
+}
+
+type JadeTopupPack struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Jades      int    `json:"jades"`
+	PriceCNY   int    `json:"priceCny"` // fen
+	CombatBonus int   `json:"combatBonus"`
+}
+
+type CelebrationTierDef struct {
+	ItemID          string `json:"itemId"`
+	Name            string `json:"name"`
+	PriceJades      int    `json:"priceJades"`
+	DurationSeconds int    `json:"durationSeconds"`
+	FortunePoints   int    `json:"fortunePoints"`
+	VisualBuffID    string `json:"visualBuffId"`
+	VisualBuffName  string `json:"visualBuffName"`
+	VisualBuffSecs  int    `json:"visualBuffSecs"`
+	Kind            string `json:"kind"` // cracker, lion_dance, grand_sky
+}
+
+type FortuneMilestoneDef struct {
+	Points       int    `json:"points"`
+	RewardItemID string `json:"rewardItemId"`
+	RewardName   string `json:"rewardName"`
+	SlotLabel    string `json:"slotLabel"`
+}
+
+type SpiritChronicleEntry struct {
+	SpiritID    string   `json:"spiritId"`
+	Title       string   `json:"title"`
+	Origin      string   `json:"origin"`
+	Personality string   `json:"personality"`
+	Story       string   `json:"story"`
+	Anecdote    string   `json:"anecdote"`
+	VoiceLines  []string `json:"voiceLines"`
+	SkinID      string   `json:"skinId"`
+	CombatBonus int      `json:"combatBonus"` // Always 0: pure narrative/collection
 }
 
 type PassTier struct {
@@ -52,7 +93,8 @@ type PassTier struct {
 type PassVolumeDef struct {
 	ID           string     `json:"id"`
 	Name         string     `json:"name"`
-	PriceCoins   int        `json:"priceCoins"`
+	PriceJades   int        `json:"priceJades"`
+	PriceCoins   int        `json:"priceCoins"` // 0: real-currency unlock prevents free-coin infinite pass loop
 	NeverExpires bool       `json:"neverExpires"` // HARD INVARIANT: TRUE
 	SeasonReset  bool       `json:"seasonReset"`  // HARD INVARIANT: FALSE
 	CombatBonus  int        `json:"combatBonus"`  // HARD INVARIANT: 0
@@ -63,6 +105,7 @@ type PassVolumeDef struct {
 type CosmeticBundleDef struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
+	Currency    string   `json:"currency"` // "coins" or "jades"
 	ItemIDs     []string `json:"itemIds"`
 	DiscountBps int      `json:"discountBps"` // 8500 = 85% (15% off missing items only)
 	CombatBonus int      `json:"combatBonus"` // HARD INVARIANT: 0
@@ -181,7 +224,7 @@ var LaunchSpirits = []SpiritMeta{
 		SkillNames:      []string{"玄砚重击", "玄砚镇岳", "青玉护佑", "山岳反震壁"},
 		DefaultOpening:  "open_qingxin_barrier",
 		DefaultPassive1: "pas_iron_counter",
-		DefaultPassive2: "pas_guard_resonance",
+		DefaultPassive2: "pas_pursuit_break",
 	},
 	{
 		ID: "char_004", Name: "铃溪", Role: "healer",
@@ -190,7 +233,7 @@ var LaunchSpirits = []SpiritMeta{
 		SkillNames:      []string{"清铃水波", "灵泉回春", "净莲祈福", "生生不息印"},
 		DefaultOpening:  "open_qingxin_barrier",
 		DefaultPassive1: "pas_healing_shield",
-		DefaultPassive2: "pas_cleanse_haste",
+		DefaultPassive2: "pas_guard_resonance",
 	},
 }
 
@@ -285,108 +328,312 @@ var LaunchRegions = []RegionMeta{
 	{ID: "yunfeng", Name: "云峰灵台", PlateKey: "delivery/scenes/bg-battle-yunfeng.png"},
 }
 
+var JadeTopupCatalog = []JadeTopupPack{
+	{ID: "topup_1", Name: "迎春小玉 · 10 灵石", Jades: 10, PriceCNY: 100, CombatBonus: 0},
+	{ID: "topup_6", Name: "青玉小囊 · 60 灵石", Jades: 60, PriceCNY: 600, CombatBonus: 0},
+	{ID: "topup_12", Name: "招财玉匣 · 120 灵石", Jades: 120, PriceCNY: 1200, CombatBonus: 0},
+	{ID: "topup_18", Name: "游历玉牒 · 180 灵石", Jades: 180, PriceCNY: 1800, CombatBonus: 0},
+	{ID: "topup_30", Name: "满城灯火玉 · 300 灵石", Jades: 300, PriceCNY: 3000, CombatBonus: 0},
+	{ID: "topup_48", Name: "留灯典藏玉 · 480 灵石", Jades: 480, PriceCNY: 4800, CombatBonus: 0},
+}
+
+var CelebrationTierCatalog = []CelebrationTierDef{
+	{
+		ItemID: "firework_cracker", Name: "迎春小爆竹 (¥1破冰)", PriceJades: 10, DurationSeconds: 45,
+		FortunePoints: 10, VisualBuffID: "buff_mini_fu", VisualBuffName: "头顶「小福字」", VisualBuffSecs: 900, Kind: "cracker",
+	},
+	{
+		ItemID: "firework_lion_dance", Name: "祥狮献瑞 (¥6整活)", PriceJades: 60, DurationSeconds: 150,
+		FortunePoints: 60, VisualBuffID: "buff_lion_hat", VisualBuffName: "Q版「小醒狮头饰」", VisualBuffSecs: 900, Kind: "lion_dance",
+	},
+	{
+		ItemID: "firework_grand_sky", Name: "满城烟火 · 天官赐福 (¥30排面)", PriceJades: 300, DurationSeconds: 240,
+		FortunePoints: 300, VisualBuffID: "buff_fortune_halo", VisualBuffName: "「金红福星光环」", VisualBuffSecs: 1200, Kind: "grand_sky",
+	},
+}
+
+// BlessingTemplates strictly whitelist 8 festive phrases (0 free-text UGC risk, borrowed from xuanming 2026-12-08).
+var BlessingTemplates = []string{
+	"", // 0 = auto default by tier
+	"恭贺新春，万事胜意！",
+	"金狮献瑞，招财进宝！",
+	"万家灯火，天官赐福！",
+	"葫云灯明，道途顺遂！",
+	"今朝同欢，捷报频传！",
+	"以茶会友，岁岁常安！",
+	"开黑同心，旗开得胜！",
+	"福星高照，喜乐长安！",
+}
+
+// FortuneMilestones deterministically unlock permanent pure cosmetics from cumulative never-resetting FortunePoints.
+var FortuneMilestones = []FortuneMilestoneDef{
+	{Points: 10, RewardItemID: "emote_fortune_bubble", RewardName: "迎春福气气泡", SlotLabel: "聊天气泡"},
+	{Points: 100, RewardItemID: "card_frame_lion_dance", RewardName: "祥狮贺岁约战帖", SlotLabel: "约战卡底纹"},
+	{Points: 300, RewardItemID: "sigil_lantern_fest", RewardName: "万家灯火·脚底阵纹", SlotLabel: "脚底阵纹"},
+}
+
+var SpiritChronicleCatalog = []SpiritChronicleEntry{
+	{
+		SpiritID: "char_001", Title: "葫小满 · 青葫问剑童", Origin: "葫云观后院茶灶旁",
+		Personality: "嘴快心热、爱帮街坊拎米扛柴，唯独记不清别人欠自己多少茶钱。",
+		Story:       "小满腰间那只青玉葫芦其实装的是井水不是烈酒。他说剑修出门最怕口渴，渴了喊招都不响亮。每次跟队友闯秘境，他总抢着先破墨沼魁的盾，生怕慢半步让桃枝和铃溪挨打。",
+		Anecdote:    "【观内轶事】砚山嫌他出剑太急总溅湿宣纸，结果有回墨沼魁蓄力砸台，小满横剑一挡，回头还笑嘻嘻问砚山：这回没弄脏你新研的墨吧？",
+		VoiceLines:  []string{"水带足了，剑也磨亮了，走起！", "破绽我来开，后面交给你们！", "赢啦！放挂小爆竹沾沾喜气！"},
+		SkinID:      "skin_caishen_xiaoman",
+	},
+	{
+		SpiritID: "char_002", Title: "桃枝 · 桃溪织风客", Origin: "桃溪桥畔竹编铺",
+		Personality: "灵动爱吐槽、眼里揉不得慢吞吞，其实是全队最会照顾残血队友的急先锋。",
+		Story:       "桃枝能听风辨出三里外的妖气，手里的桃木枝挥起来漫天花雨，专门给全队铺破绽、清减益。她嘴上总嫌小满冲太快，行动条一拉却永远跟在他身侧半步。",
+		Anecdote:    "【观内轶事】她把每回打赢墨沼魁的回合数都记在折扇背面，谁破了纪录就请谁喝桃溪冰酿。",
+		VoiceLines:  []string{"风起桃溪，全体提速！", "减益我清干净了，尽管输出！", "几手破阵？快发张约战卡去炫耀！"},
+		SkinID:      "skin_caishen_taozhi",
+	},
+	{
+		SpiritID: "char_003", Title: "砚山 · 玄砚镇岳郎", Origin: "青篁石庭老书坊",
+		Personality: "沉稳话少、强迫症式讲究阵型齐整，全队最让人安心的厚盾靠山。",
+		Story:       "砚山背着一块沉甸甸的玄砚石板，平日里替观里抄经记账，上了战场往最前面一站便是巍峨山岳。只要他拍下青玉护佑和反震壁，队友就能毫无顾忌地放手连招。",
+		Anecdote:    "【观内轶事】每次队友狂按「[2]求盾求奶」，砚山其实早把盾捏在手里了，只淡淡回一句：稳住，天塌下来有我顶着。",
+		VoiceLines:  []string{"退我身后，玄砚镇岳。", "尽管蓄力，看谁震伤谁。", "全员零阵亡，这局记入玉简。"},
+		SkinID:      "skin_caishen_yanshan",
+	},
+	{
+		SpiritID: "char_004", Title: "铃溪 · 清铃渡厄女", Origin: "月莲池畔采露亭",
+		Personality: "温柔却有倔劲，平时轻声细语，队友掉血过半时摇铃比谁都果断。",
+		Story:       "铃溪腕间的清铃能引月莲甘露，不仅能把全队从悬崖边拉回来，还能在危急关头赐下【生生不息印】硬扛致命一击。她说最好的修道不是独善其身，是让同行的人都能平平安安回家吃年夜饭。",
+		Anecdote:    "【观内轶事】小满老说自己有免死印就不躲大招，铃溪笑着把他葫芦里的井水悄悄换成了微苦的清心莲子茶。",
+		VoiceLines:  []string{"清铃净厄，安心向前吧。", "生生不息印已落，别怕！", "大家都在，这一局就不算难。"},
+		SkinID:      "skin_caishen_lingxi",
+	},
+}
+
 var FairShopCatalog = []ShopItem{
+	// === PC / Console Buy-Once DLCs (Host owns -> friends co-op free! 100% real currency, 0 P2W) ===
 	{
 		ID: "dlc_spring_realm", Name: "新春招财秘境扩展包 (DLC)", Category: "dlc", Tier: "pc_console_dlc",
-		PriceCoins: 0, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
+		Currency: "jades", PriceCoins: 0, PriceJades: 180, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/items/batch02/reward_chest.png",
-		Description: "PC/主机买断制扩展内容包：解锁新春主题房主秘境与典藏外观，房主拥有即可免费带好友同游，零数值加成。",
+		Description: "PC/主机买断扩展包：解锁新春主题房主秘境与典藏外观，房主一人拥有即可免费带 4 位好友同游，零数值加成。",
 	},
+	{
+		ID: "dlc_supporter_pack", Name: "留灯创始支持者典藏包 (DLC)", Category: "dlc", Tier: "pc_console_dlc",
+		Currency: "jades", PriceCoins: 0, PriceJades: 480, PriceCNY: 4800, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/reward_chest.png",
+		Description: "Steam/海外典藏支持者包：一次性解锁元宵灯会共享道场 + 五行金纹阵纹 + 招财金箔约战帖 + 金玉招财飘字 + 开黑整活语录包（0 战斗数值）。",
+	},
+	{
+		ID: "dlc_artbook_ost", Name: "道家Q版电子设定集与原声 (DLC)", Category: "dlc", Tier: "pc_console_dlc",
+		Currency: "jades", PriceCoins: 0, PriceJades: 180, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/item_scroll.png",
+		Description: "局外原声音乐与 4 仙灵设定画册，支持独立开发团队，0 战斗数值加成。",
+	},
+
+	// === MiniGame / Web Permanent Ad-Free Pass (100% real currency, 0 P2W) ===
 	{
 		ID: "card_permanent_ad_free", Name: "永久免广告特权卡", Category: "ad_free_card", Tier: "minigame_web",
-		PriceCoins: 180, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: false,
+		Currency: "jades", PriceCoins: 0, PriceJades: 120, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: false,
 		IconKey: "delivery/items/item-contract-256.png",
-		Description: "小游戏与网页端一次性买断：永久跳过所有自愿激励视频广告，直接领取外观币与灵粹奖励。",
+		Description: "小游戏与网页端一次性买断：永久跳过所有自愿激励视频（奇遇重随/乾坤倒转回溯/试穿续期/观影礼），0 战斗数值。",
+	},
+
+	// === Never-Expiring 4-Volume Pass Bookshelf (real currency unlock, play-first-pay-later, 0 P2W) ===
+	{
+		ID: "pass_spring_journey", Name: "新春游历通行证（永不过期）", Category: "pass", Tier: "never_expire_pass",
+		Currency: "jades", PriceCoins: 0, PriceJades: 180, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
+		IconKey: "delivery/items/batch02/sigil_round.png",
+		Description: "先玩后买、永久有效、绝不赛季清零逼肝，解锁即领 1~4 档纯外观与游历币，满级溢出可追忆兑换。",
 	},
 	{
+		ID: "pass_peach_rain", Name: "桃溪青雨手记（永不过期）", Category: "pass", Tier: "never_expire_pass",
+		Currency: "jades", PriceCoins: 0, PriceJades: 180, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
+		IconKey: "delivery/items/batch02/item_scroll.png",
+		Description: "永不绝版手记书架第 2 册：零冷却切换在研，解锁青玉阵纹与纯外观游历币。",
+	},
+	{
+		ID: "pass_moon_lotus", Name: "月莲清暑手记（永不过期）", Category: "pass", Tier: "never_expire_pass",
+		Currency: "jades", PriceCoins: 0, PriceJades: 180, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
+		IconKey: "delivery/items/batch02/sigil_square.png",
+		Description: "永不绝版手记书架第 3 册：零冷却切换在研，解锁招财约战卡底纹与游历币。",
+	},
+	{
+		ID: "pass_cloud_autumn", Name: "云峰问道手记（永不过期）", Category: "pass", Tier: "never_expire_pass",
+		Currency: "jades", PriceCoins: 0, PriceJades: 180, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
+		IconKey: "delivery/items/batch02/reward_chest.png",
+		Description: "永不绝版手记书架第 4 册：零冷却切换在研，解锁五行金纹脚底阵纹与游历币。",
+	},
+
+	// === V4 Dual-Zero 3-Tier Room Celebration Packs (0 probability + 0 coin minting, FortunePoints -> permanent cosmetics!) ===
+	{
+		ID: "firework_cracker", Name: "迎春小爆竹（¥1破冰）", Category: "celebration_firework", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 10, PriceCNY: 100, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/items/item-coin-256.png",
+		Description: "双零原则（0概率/0发币）：开黑房燃放 45 秒喜庆爆竹，队友抱拳得「小福字」头饰，施放者永久 +10 福气（首发即解春节气泡）。",
+	},
+	{
+		ID: "firework_lion_dance", Name: "祥狮献瑞（¥6醒狮）", Category: "celebration_firework", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/items/item-coin-256.png",
+		Description: "双零原则：开黑房触发 150 秒 Q 版醒狮巡游与锣鼓演出，队友摸狮头套「小醒狮头饰」，施放者永久 +60 福气。",
+	},
+	{
+		ID: "firework_grand_sky", Name: "满城烟火 · 天官赐福（¥30排面）", Category: "celebration_firework", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 300, PriceCNY: 3000, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/items/item-coin-256.png",
+		Description: "双零原则：全房 240 秒多层礼花与顶部走马灯留名，队友获「金红福星光环」，施放者直接累计 +300 福气解锁全部福气外观。",
+	},
+
+	// === V4 Permanent Buy-Once Convenience Slots (Time-Preservation: never monthly rent, never locks!) ===
+	{
+		ID: "loadout_slot_perm", Name: "永久流派构筑预设槽（+1席）", Category: "loadout_slot", Tier: "convenience_perm",
+		Currency: "jades", PriceCoins: 0, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/items/batch02/item_scroll.png",
+		Description: "免费自带 2 套构筑预设；第 3~6 套单套 ¥6 永久买断，永不过期、永不锁槽，一键切换五行周与试炼誓约套路（0 战力）。",
+	},
+	{
+		ID: "replay_fav_slot", Name: "精彩开黑战报永久珍藏位（+10格）", Category: "replay_slot", Tier: "convenience_perm",
+		Currency: "jades", PriceCoins: 0, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/items/item-contract-256.png",
+		Description: "免费永久珍藏 5 场精彩开黑战报；¥6 永久扩容 +10 格（最高 25 格），锁存高光破阵纪录（0 战力）。",
+	},
+
+	// === Four-Spirit Spring Skins (1 classic coin/jade + 3 new spirit skins for Complete-the-Set!) ===
+	{
 		ID: "skin_caishen_xiaoman", Name: "葫小满·招财进宝新春衣", Category: "skin", Tier: "cosmetic",
-		PriceCoins: 120, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 120, PriceJades: 120, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/items/batch02/equip_robe.png",
 		Description: "道家 Q 版新春招财纯外观皮肤（明码直购、零抽卡、0 战斗数值加成）。",
 	},
 	{
+		ID: "skin_caishen_taozhi", Name: "桃枝·桃花迎春贺岁衣", Category: "skin", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 120, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/equip_fan.png",
+		Description: "桃枝专属新春迎福纯外观皮肤，集齐四仙灵合篇可享缺口 8.5 折（0 战斗数值）。",
+	},
+	{
+		ID: "skin_caishen_yanshan", Name: "砚山·金砚纳福镇岳袍", Category: "skin", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 120, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/equip_robe.png",
+		Description: "砚山专属金砚纳福道袍纯外观，厚重祥云织金边（0 战斗数值）。",
+	},
+	{
+		ID: "skin_caishen_lingxi", Name: "铃溪·月莲岁安祈福裳", Category: "skin", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 120, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/equip_bell.png",
+		Description: "铃溪专属新春月莲祈福纯外观，步步清铃伴岁安（0 战斗数值）。",
+	},
+
+	// === High-ROI Team-Shared Room Themes (1 owner -> all 5 teammates share visually!) ===
+	{
 		ID: "room_spring_fortune", Name: "春节招财道场主题", Category: "room_theme", Tier: "cosmetic",
-		PriceCoins: 160, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 160, PriceJades: 160, PriceCNY: 1600, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/items/item-coin-256.png",
 		Description: "开黑房内只要任一队友拥有，全队共享红灯笼、春联与聚宝盆节庆视觉氛围（0 数值加成）。",
 	},
 	{
+		ID: "room_lantern_fest", Name: "元宵灯会·共享道场主题", Category: "room_theme", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 160, PriceCNY: 1600, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/equip_bell.png",
+		Description: "高曝光全队共享道场主题：满庭花灯与暖金飘絮，一人拥有五人同享（0 战斗数值）。",
+	},
+	{
+		ID: "room_peach_spring", Name: "桃溪踏青·共享道场主题", Category: "room_theme", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 160, PriceCNY: 1600, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/equip_fan.png",
+		Description: "全队共享春日落英与纸鸢清风视觉氛围（0 战斗数值）。",
+	},
+	{
+		ID: "room_moon_midautumn", Name: "月莲中秋·共享道场主题", Category: "room_theme", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 160, PriceCNY: 1600, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/sigil_square.png",
+		Description: "全队共享澄明玉兔月莲池影视觉氛围（0 战斗数值）。",
+	},
+
+	// === High-Exposure Lightweight Cosmetics (Damage Popups, Co-op Signals, Resonance FX, Sigils, Card Skins) ===
+	{
+		ID: "vfx_dmg_gold_jade", Name: "金玉招财·暴击飘字皮肤", Category: "damage_skin", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/item-coin-256.png",
+		Description: "每局高频曝光：伤害、暴击与破绽引爆数字呈现金玉祥云招财样式（0 战斗数值）。",
+	},
+	{
+		ID: "vfx_dmg_peach_ink", Name: "桃墨飞花·暴击飘字皮肤", Category: "damage_skin", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/equip_fan.png",
+		Description: "战斗飘字化作水墨桃瓣飞花风格，全队同步观赏（0 战斗数值）。",
+	},
+	{
+		ID: "emote_coop_banter", Name: "开黑整活语录贴纸包", Category: "emote_pack", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/launch-art/assets/b06_ui_badge_online/badge-online.png",
+		Description: "为 4 格联机快捷信号解锁「救救孩子！/别急我开大！/这把必赢/财神到」整活气泡（0 战斗数值）。",
+	},
+	{
 		ID: "resonance_spring_lantern", Name: "新春花灯共鸣特效", Category: "resonance_fx", Tier: "cosmetic",
-		PriceCoins: 140, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 140, PriceJades: 120, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/items/batch02/equip_bell.png",
 		Description: "释放全队乾坤共鸣时全员可见新春花灯祥云特效（纯视觉表现，0 数值）。",
 	},
 	{
 		ID: "banner_jade_gourd", Name: "青玉葫芦入场战旗", Category: "banner", Tier: "cosmetic",
-		PriceCoins: 80, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 80, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/items/batch02/item_scroll.png",
 		Description: "开局展示专属青玉葫芦祥云战旗（纯外观，0 数值）。",
 	},
 	{
 		ID: "mvp_golden_toad", Name: "金蟾纳福结算 MVP 动作", Category: "mvp_pose", Tier: "cosmetic",
-		PriceCoins: 90, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 90, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/items/batch02/equip_fan.png",
 		Description: "获得联机 MVP 时触发三足金蟾招财贺岁结算演出（纯外观，0 数值）。",
 	},
 	{
 		ID: "frame_spring_knot", Name: "盘长中国结头像框", Category: "avatar_frame", Tier: "cosmetic",
-		PriceCoins: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 60, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/launch-art/assets/avatar_frames/avatar-frame-selected.png",
 		Description: "新春盘长结饰头像框（纯装饰，0 数值）。",
 	},
 	{
 		ID: "emote_spring_pack", Name: "新春贺岁联机表情包", Category: "emote_pack", Tier: "cosmetic",
-		PriceCoins: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 60, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/launch-art/assets/b06_ui_badge_online/badge-online.png",
 		Description: "为 4 格联机快捷信号解锁招财进宝/岁岁平安贺岁气泡（纯视觉，0 数值）。",
 	},
 	{
-		ID: "pass_spring_journey", Name: "新春游历通行证（永不过期）", Category: "pass", Tier: "never_expire_pass",
-		PriceCoins: 150, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
-		IconKey: "delivery/items/batch02/sigil_round.png",
-		Description: "购买后永久有效、绝不赛季清零逼肝，随时打几局即可逐步领满 1~4 档纯外观奖励，满级后溢出经验还可兑换往季追忆外观币。",
-	},
-	{
-		ID: "pass_peach_rain", Name: "桃溪青雨手记（永不过期）", Category: "pass", Tier: "never_expire_pass",
-		PriceCoins: 150, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
-		IconKey: "delivery/items/batch02/item_scroll.png",
-		Description: "永不绝版手记书架第 2 册：自由切换在研，解锁青玉阵纹与外观币，绝不赛季清零。",
-	},
-	{
-		ID: "pass_moon_lotus", Name: "月莲清暑手记（永不过期）", Category: "pass", Tier: "never_expire_pass",
-		PriceCoins: 150, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
-		IconKey: "delivery/items/batch02/sigil_square.png",
-		Description: "永不绝版手记书架第 3 册：自由切换在研，解锁招财约战卡底纹与外观币，绝不绝版。",
-	},
-	{
-		ID: "pass_cloud_autumn", Name: "云峰问道手记（永不过期）", Category: "pass", Tier: "never_expire_pass",
-		PriceCoins: 150, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
-		IconKey: "delivery/items/batch02/reward_chest.png",
-		Description: "永不绝版手记书架第 4 册：自由切换在研，解锁五行金纹脚底阵纹与外观币。",
-	},
-	{
 		ID: "sigil_wuxing_gold", Name: "五行金纹·脚底阵纹", Category: "formation_sigil", Tier: "cosmetic",
-		PriceCoins: 90, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 90, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/items/batch02/sigil_round.png",
 		Description: "战斗全场脚底浮现金色五行道纹，全队与观战清晰可见（0 战斗数值）。",
 	},
 	{
 		ID: "sigil_lotus_jade", Name: "月莲青玉·脚底阵纹", Category: "formation_sigil", Tier: "cosmetic",
-		PriceCoins: 90, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 90, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/items/batch02/sigil_square.png",
 		Description: "战斗全场脚底浮现清凉月莲青玉阵纹（0 战斗数值）。",
 	},
 	{
 		ID: "card_frame_fortune", Name: "招财金箔·约战卡底纹", Category: "share_card_skin", Tier: "cosmetic",
-		PriceCoins: 70, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		Currency: "coins", PriceCoins: 70, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
 		IconKey: "delivery/items/item-contract-256.png",
 		Description: "签发试炼誓约战绩约战卡时展示招财金箔祥云底纹（0 战斗数值）。",
 	},
+
+	// === Fortune Milestone Exclusive Pure Cosmetics (auto-unlocked by permanent FortunePoints, never sold separately) ===
 	{
-		ID: "party_firework_pack", Name: "招财庆功礼炮（开黑房同乐）", Category: "celebration_firework", Tier: "cosmetic",
-		PriceCoins: 30, PriceCNY: 300, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: false,
-		IconKey: "delivery/items/item-coin-256.png",
-		Description: "在 1~5 人开黑房内燃放庆功礼炮，全队触发喜庆特效并每人领取 +20 纯外观币红包（0 战力，周上限防刷）。",
+		ID: "emote_fortune_bubble", Name: "迎春福气气泡（福气里程碑）", Category: "emote_pack", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 9999, PriceCNY: 0, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/launch-art/assets/b06_ui_badge_online/badge-online.png",
+		Description: "累计 10 福气（首放 ¥1 爆竹即得）自动解锁的永久红金年味联机气泡（0 数值）。",
+	},
+	{
+		ID: "card_frame_lion_dance", Name: "祥狮贺岁约战帖（福气里程碑）", Category: "share_card_skin", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 9999, PriceCNY: 0, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/items/item-contract-256.png",
+		Description: "累计 100 福气自动解锁的红金醒狮约战分享卡底纹（0 数值）。",
+	},
+	{
+		ID: "sigil_lantern_fest", Name: "万家灯火·脚底阵纹（福气里程碑）", Category: "formation_sigil", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 9999, PriceCNY: 0, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/items/batch02/sigil_round.png",
+		Description: "累计 300 福气自动解锁的万家灯火红金祥云阵纹（0 数值）。",
 	},
 }
 
@@ -397,16 +644,16 @@ var NeverExpirePassTiers = []PassTier{
 	{Tier: 4, RequiredXP: 700, RewardItemID: "mvp_golden_toad", RewardName: "金蟾纳福结算 MVP 动作", RewardCoins: 100, CombatBonus: 0},
 }
 
-// PassBookshelfCatalog provides 4 never-expiring travel pass volumes that never vanish (zero FOMO).
+// PassBookshelfCatalog provides 4 never-expiring travel pass volumes (real-currency unlock, never self-funding).
 var PassBookshelfCatalog = []PassVolumeDef{
 	{
-		ID: "pass_spring_journey", Name: "第 1 册 · 新春招财游历录", PriceCoins: 150, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
-		Description: "永不过期：含中国结头像框、新春表情包、青玉战旗与金蟾 MVP 动作。",
+		ID: "pass_spring_journey", Name: "第 1 册 · 新春招财游历录", PriceJades: 180, PriceCoins: 0, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
+		Description: "先玩后买·永不过期（¥18）：含中国结头像框、新春表情包、青玉战旗与金蟾 MVP 动作。",
 		Tiers:       NeverExpirePassTiers,
 	},
 	{
-		ID: "pass_peach_rain", Name: "第 2 册 · 桃溪青雨游历录", PriceCoins: 150, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
-		Description: "永不过期：解锁月莲青玉脚底阵纹与 260 外观币，随时切换在研。",
+		ID: "pass_peach_rain", Name: "第 2 册 · 桃溪青雨游历录", PriceJades: 180, PriceCoins: 0, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
+		Description: "先玩后买·永不过期（¥18）：解锁月莲青玉脚底阵纹与 260 游历外观币，随时切换在研。",
 		Tiers: []PassTier{
 			{Tier: 1, RequiredXP: 100, RewardName: "桃溪迎风外显币礼", RewardCoins: 50, CombatBonus: 0},
 			{Tier: 2, RequiredXP: 250, RewardItemID: "sigil_lotus_jade", RewardName: "月莲青玉·脚底阵纹", RewardCoins: 50, CombatBonus: 0},
@@ -415,8 +662,8 @@ var PassBookshelfCatalog = []PassVolumeDef{
 		},
 	},
 	{
-		ID: "pass_moon_lotus", Name: "第 3 册 · 月莲清暑游历录", PriceCoins: 150, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
-		Description: "永不过期：解锁招财金箔约战卡底纹与 260 外观币。",
+		ID: "pass_moon_lotus", Name: "第 3 册 · 月莲清暑游历录", PriceJades: 180, PriceCoins: 0, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
+		Description: "先玩后买·永不过期（¥18）：解锁招财金箔约战卡底纹与 260 游历外观币。",
 		Tiers: []PassTier{
 			{Tier: 1, RequiredXP: 100, RewardName: "月莲清风外观币礼", RewardCoins: 50, CombatBonus: 0},
 			{Tier: 2, RequiredXP: 250, RewardItemID: "card_frame_fortune", RewardName: "招财金箔·约战卡底纹", RewardCoins: 50, CombatBonus: 0},
@@ -425,8 +672,8 @@ var PassBookshelfCatalog = []PassVolumeDef{
 		},
 	},
 	{
-		ID: "pass_cloud_autumn", Name: "第 4 册 · 云峰问道游历录", PriceCoins: 150, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
-		Description: "永不过期：解锁五行金纹脚底阵纹与 260 外观币。",
+		ID: "pass_cloud_autumn", Name: "第 4 册 · 云峰问道游历录", PriceJades: 180, PriceCoins: 0, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
+		Description: "先玩后买·永不过期（¥18）：解锁五行金纹脚底阵纹与 260 游历外观币。",
 		Tiers: []PassTier{
 			{Tier: 1, RequiredXP: 100, RewardName: "云峰初览外观币礼", RewardCoins: 50, CombatBonus: 0},
 			{Tier: 2, RequiredXP: 250, RewardItemID: "sigil_wuxing_gold", RewardName: "五行金纹·脚底阵纹", RewardCoins: 50, CombatBonus: 0},
@@ -439,16 +686,28 @@ var PassBookshelfCatalog = []PassVolumeDef{
 // CosmeticBundleCatalog provides Steam-style Complete-the-Set 8.5x (15% off) bundles charging ONLY for missing items.
 var CosmeticBundleCatalog = []CosmeticBundleDef{
 	{
-		ID: "bundle_spring_collection", Name: "新春招财典藏补齐包（缺口8.5折）",
+		ID: "bundle_spring_collection", Name: "新春招财典藏补齐包（缺口8.5折）", Currency: "coins",
 		ItemIDs:     []string{"skin_caishen_xiaoman", "room_spring_fortune", "resonance_spring_lantern", "banner_jade_gourd", "mvp_golden_toad", "frame_spring_knot", "emote_spring_pack"},
 		DiscountBps: 8500, CombatBonus: 0,
 		Description: "Steam 式智能补齐：只按尚未拥有的件数计算 8.5 折，绝不重复收费（0 数值）。",
 	},
 	{
-		ID: "bundle_battle_showcase", Name: "开黑排面三件套补齐包（缺口8.5折）",
+		ID: "bundle_battle_showcase", Name: "开黑排面三件套补齐包（缺口8.5折）", Currency: "coins",
 		ItemIDs:     []string{"sigil_wuxing_gold", "sigil_lotus_jade", "card_frame_fortune"},
 		DiscountBps: 8500, CombatBonus: 0,
 		Description: "脚底阵纹 + 约战卡底纹全队高频曝光组合，按缺失项自动 8.5 折（0 数值）。",
+	},
+	{
+		ID: "bundle_four_spirits_spring", Name: "四仙灵新春合篇补齐包（缺口8.5折）", Currency: "jades",
+		ItemIDs:     []string{"skin_caishen_xiaoman", "skin_caishen_taozhi", "skin_caishen_yanshan", "skin_caishen_lingxi"},
+		DiscountBps: 8500, CombatBonus: 0,
+		Description: "葫小满/桃枝/砚山/铃溪四仙灵新春合篇：只按缺失件数 8.5 折灵石补齐（0 数值）。",
+	},
+	{
+		ID: "bundle_four_seasons_dojos", Name: "四季共享道场合集补齐包（缺口8.5折）", Currency: "jades",
+		ItemIDs:     []string{"room_spring_fortune", "room_lantern_fest", "room_peach_spring", "room_moon_midautumn"},
+		DiscountBps: 8500, CombatBonus: 0,
+		Description: "一人拥有五人同享的四季道场主题合集，按缺失项 8.5 折补齐（0 数值）。",
 	},
 }
 
@@ -488,16 +747,21 @@ var AchievementCatalog = []AchievementDef{
 }
 
 const (
-	WeeklyRewardedAdCap      = 14  // UTC+8 Monday 05:00 weekly cap (anti-chore: zero daily reset!)
-	WeeklyTrialAdCap         = 7   // Weekly cap for ad-renewed 1h cosmetic trials
-	WeeklyCelebrationCoinCap = 200 // Account weekly cap for claiming teammates' room fireworks
+	WeeklyRewardedAdCap      = 14 // UTC+8 Monday 05:00 weekly cap (anti-chore: zero daily reset!)
+	WeeklyTrialAdCap         = 7  // Weekly cap for ad-renewed 1h cosmetic trials
 	TrialDurationSeconds     = 3600
-	CelebrationRewardCoins   = 20
-	FireworkPriceCoins       = 30
+	CelebrationRewardCoins   = 0  // V4 Dual-Zero invariant: 0 probability + 0 economic coin minting!
 	MaxChallengeCardsPerUser = 10
+	FreeLoadoutSlots         = 2  // 2 permanent free loadout preset slots
+	MaxExtraLoadoutSlots     = 4  // Up to 6 total via buy-once 60 jades/slot (never monthly rent!)
+	LoadoutSlotPriceJades    = 60
+	FreeFavoriteReplays      = 5  // 5 permanent free favorite battle highlights
+	ReplayExpandStep         = 10 // +10 permanent favorite replay slots per purchase
+	MaxReplayExpansions      = 2  // Up to 25 total favorite highlights
+	ReplaySlotPriceJades     = 60
 )
 
-// ValidateFairCatalog enforces zero Pay-to-Win and zero gacha-for-power at startup and purchase time.
+// ValidateFairCatalog enforces zero Pay-to-Win, zero gacha, never-expiring passes, and dual-currency isolation.
 func ValidateFairCatalog(items []ShopItem) error {
 	for _, it := range items {
 		if it.CombatBonus != 0 {
@@ -509,10 +773,17 @@ func ValidateFairCatalog(items []ShopItem) error {
 		if it.Category == "pass" && (it.SeasonReset || !it.NeverExpires) {
 			return fmt.Errorf("fair monetization violation: pass %s must never expire and never season-reset", it.ID)
 		}
+		// Dual-currency physical isolation: premium passes, ad-free card, DLCs, dual-zero fireworks, and permanent slots MUST require real jades!
+		switch it.Category {
+		case "pass", "ad_free_card", "dlc", "celebration_firework", "loadout_slot", "replay_slot":
+			if it.Currency != "jades" || it.PriceJades <= 0 || it.PriceCoins != 0 {
+				return fmt.Errorf("dual-currency isolation violation: %s (%s) must require real SpiritJades (PriceCoins==0)", it.ID, it.Category)
+			}
+		}
 	}
 	for _, vol := range PassBookshelfCatalog {
-		if vol.CombatBonus != 0 || vol.SeasonReset || !vol.NeverExpires {
-			return fmt.Errorf("fair monetization violation: pass volume %s violates never-expire/zero-P2W", vol.ID)
+		if vol.CombatBonus != 0 || vol.SeasonReset || !vol.NeverExpires || vol.PriceJades <= 0 || vol.PriceCoins != 0 {
+			return fmt.Errorf("fair monetization violation: pass volume %s violates never-expire/zero-P2W/dual-currency", vol.ID)
 		}
 		for _, pt := range vol.Tiers {
 			if pt.CombatBonus != 0 {
@@ -531,6 +802,27 @@ func ValidateFairCatalog(items []ShopItem) error {
 		}
 	}
 	return nil
+}
+
+func FindJadeTopupPack(id string) (JadeTopupPack, bool) {
+	for _, p := range JadeTopupCatalog {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return JadeTopupPack{}, false
+}
+
+func FindCelebrationTier(itemID string) (CelebrationTierDef, bool) {
+	if itemID == "" || itemID == "party_firework_pack" {
+		return CelebrationTierCatalog[0], true // graceful legacy alias -> ¥1 cracker
+	}
+	for _, c := range CelebrationTierCatalog {
+		if c.ItemID == itemID {
+			return c, true
+		}
+	}
+	return CelebrationTierDef{}, false
 }
 
 func CurrentWeekKey(now time.Time) int {
@@ -573,7 +865,7 @@ func FindFestivalBox(id string) (FestivalBoxDef, bool) {
 
 func IsTrialEligibleCategory(cat string) bool {
 	switch cat {
-	case "skin", "room_theme", "resonance_fx", "formation_sigil", "share_card_skin", "banner", "mvp_pose", "avatar_frame", "emote_pack":
+	case "skin", "room_theme", "resonance_fx", "damage_skin", "formation_sigil", "share_card_skin", "banner", "mvp_pose", "avatar_frame", "emote_pack":
 		return true
 	default:
 		return false
