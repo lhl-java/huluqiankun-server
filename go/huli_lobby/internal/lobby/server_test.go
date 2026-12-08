@@ -381,6 +381,170 @@ func TestFreeLoadoutRotationMatchmakingBackfillAndPassOverflow(t *testing.T) {
 	}
 }
 
+func TestV3BookshelfTrialsBundlesFireworksAndChallengeCards(t *testing.T) {
+	srv, err := NewServer(ServerConfig{
+		BattleServerURL: "http://127.0.0.1:19999",
+		BattleWsBaseURL: "ws://127.0.0.1:19999",
+		SharedSecret:    "s3cr3t",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	alice := doLogin(t, ts.URL, "v3_alice", "小满V3", "wechat_minigame")
+	bob := doLogin(t, ts.URL, "v3_bob", "砚山V3", "steam")
+	if bob.Compliance.IaaAllowed || !bob.Compliance.IapAllowed {
+		t.Fatalf("Steam PC must be ad-free and IAP-allowed: %+v", bob.Compliance)
+	}
+
+	// 1. 1-hour free live cosmetic trial -> propagates into room visual WITHOUT permanent ownership
+	status, tr1 := doJSON(t, http.MethodPost, ts.URL+"/api/cosmetics/trial", alice.Token, map[string]any{
+		"itemId": "room_spring_fortune",
+	})
+	if status != http.StatusOK || tr1["trialActive"] != true || tr1["freeTrial"] != true {
+		t.Fatalf("first free 1h trial failed: status=%d body=%v", status, tr1)
+	}
+	// Second trial without voluntary ad must fail
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/cosmetics/trial", alice.Token, map[string]any{
+		"itemId": "room_spring_fortune",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("expected 400 on second trial without ad, got %d", status)
+	}
+	// Alice creates a room -> active 1h trial room_spring_fortune visually shares to party!
+	status, rmBody := doJSON(t, http.MethodPost, ts.URL+"/api/rooms", alice.Token, map[string]any{
+		"regionId": "huliyun", "durationMinutes": 3, "vowMask": 5, "spiritId": "char_001",
+	})
+	if status != http.StatusCreated || rmBody["sharedVisualTheme"] != "room_spring_fortune" || int(rmBody["vowMask"].(float64)) != 5 {
+		t.Fatalf("trial room theme or vowMask missing: status=%d body=%v", status, rmBody)
+	}
+	code := rmBody["roomCode"].(string)
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/join", bob.Token, map[string]any{"spiritId": "char_003"})
+	if status != http.StatusOK {
+		t.Fatalf("bob join failed: %d", status)
+	}
+
+	// 2. Co-op Room Celebration Fireworks (autoBuy=true, teammate claims +20 coins, double-claim rejected)
+	status, celResp := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/celebrate", bob.Token, map[string]any{"autoBuy": true})
+	if status != http.StatusOK || celResp["combatBonus"].(float64) != 0 {
+		t.Fatalf("room celebrate failed: status=%d body=%v", status, celResp)
+	}
+	celID := celResp["celebration"].(map[string]any)["celebrationId"].(string)
+	status, claimResp := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/celebrate/claim", alice.Token, map[string]any{"celebrationId": celID})
+	if status != http.StatusOK || int(claimResp["rewardCoins"].(float64)) != CelebrationRewardCoins {
+		t.Fatalf("alice claim celebration failed: status=%d body=%v", status, claimResp)
+	}
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/celebrate/claim", alice.Token, map[string]any{"celebrationId": celID})
+	if status != http.StatusBadRequest {
+		t.Fatalf("duplicate celebration claim must be rejected, got %d", status)
+	}
+
+	// 3. Deterministic CHOOSE_ONE Festival Box + Steam-style 8.5x Complete-the-Set Bundle
+	status, fbox := doJSON(t, http.MethodPost, ts.URL+"/api/shop/buy-festival-box", alice.Token, map[string]any{
+		"boxId": "fest_spring_choose_one", "chosenItemIndex": 1, // sigil_wuxing_gold (90 coins) for 85 coins!
+	})
+	if status != http.StatusOK || fbox["combatBonus"].(float64) != 0 {
+		t.Fatalf("festival choose-one box failed: status=%d body=%v", status, fbox)
+	}
+	// Now Alice owns sigil_wuxing_gold -> bundle_battle_showcase missing only sigil_lotus_jade (90) + card_frame_fortune (70) = 160 * 0.85 = 136!
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/buy-bundle", alice.Token, map[string]any{
+		"bundleId": "bundle_battle_showcase", "expectedPriceCoins": 999, // stale quote -> 409!
+	})
+	if status != http.StatusConflict {
+		t.Fatalf("expected 409 quote drift for stale bundle price, got %d", status)
+	}
+	status, bResp := doJSON(t, http.MethodPost, ts.URL+"/api/shop/buy-bundle", alice.Token, map[string]any{
+		"bundleId": "bundle_battle_showcase", "expectedPriceCoins": 136,
+	})
+	if status != http.StatusOK || int(bResp["paidCoins"].(float64)) != 136 || int(bResp["combatBonus"].(float64)) != 0 {
+		t.Fatalf("complete-the-set 8.5x bundle failed: status=%d body=%v", status, bResp)
+	}
+
+	// 4. Never-Expiring Pass Bookshelf: switch to Vol 2 (pass_peach_rain), buy, pour XP via settlement, claim Tier 1!
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/pass/select", bob.Token, map[string]string{"passId": "pass_peach_rain"})
+	if status != http.StatusOK {
+		t.Fatalf("pass select Vol 2 failed: %d", status)
+	}
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/purchase", bob.Token, map[string]string{"itemId": "pass_peach_rain"})
+	if status != http.StatusOK {
+		t.Fatalf("buy pass_peach_rain failed: %d", status)
+	}
+
+	// 5. Verified settlement records win -> Authoritative Challenge Card -> Bob beats Alice's turns -> vow_record_breaker!
+	settle1, _ := json.Marshal(map[string]any{
+		"battleId": "bat_v3_1", "roomCode": code, "regionId": "huliyun", "formationId": "huyi",
+		"weeklyAffixId": "wuxing_metal", "vowMask": 5, "vowCount": 2, "totalHeroTurns": 8,
+		"result": "victory", "wavesCleared": 2, "visualCombatBonus": 0,
+		"spiritShards": 100, "cosmeticCoins": 40, "passXp": 150,
+		"players": []map[string]string{{"playerId": "v3_alice"}, {"playerId": "v3_bob"}},
+	})
+	req1, _ := http.NewRequest(http.MethodPost, ts.URL+"/internal/settlement", bytes.NewReader(settle1))
+	req1.Header.Set("X-Huli-Secret", "s3cr3t")
+	resp1, _ := http.DefaultClient.Do(req1)
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("settlement 1 failed: %d", resp1.StatusCode)
+	}
+	_ = resp1.Body.Close()
+
+	// Bob claims Vol 2 Tier 1 (XP poured into active pass_peach_rain!)
+	status, vol2Claim := doJSON(t, http.MethodPost, ts.URL+"/api/pass/claim", bob.Token, map[string]any{"passId": "pass_peach_rain", "tier": 1})
+	if status != http.StatusOK || vol2Claim["passId"] != "pass_peach_rain" {
+		t.Fatalf("Vol 2 pass claim failed: status=%d body=%v", status, vol2Claim)
+	}
+
+	// Alice cannot forge a challenge card for nonexistent battleId
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/challenges/create", alice.Token, map[string]string{"battleId": "bat_fake"})
+	if status != http.StatusNotFound {
+		t.Fatalf("forged battleId must be rejected, got %d", status)
+	}
+	// Alice creates authoritative Challenge Card for bat_v3_1 (with owned card_frame_fortune skin!)
+	status, cardResp := doJSON(t, http.MethodPost, ts.URL+"/api/challenges/create", alice.Token, map[string]string{"battleId": "bat_v3_1"})
+	if status != http.StatusCreated || int(cardResp["bestTurns"].(float64)) != 8 || cardResp["cardSkinId"] != "card_frame_fortune" {
+		t.Fatalf("create challenge card failed: status=%d body=%v", status, cardResp)
+	}
+	cardID := cardResp["cardId"].(string)
+
+	// Bob accepts Challenge Card -> room auto-configured with vowMask=5 & challengeCardId!
+	status, accResp := doJSON(t, http.MethodPost, ts.URL+"/api/challenges/"+cardID+"/accept", bob.Token, map[string]string{"spiritId": "char_003"})
+	if status != http.StatusCreated {
+		t.Fatalf("accept challenge card failed: status=%d body=%v", status, accResp)
+	}
+	accRoom := accResp["room"].(map[string]any)
+	if int(accRoom["vowMask"].(float64)) != 5 || accRoom["challengeCardId"] != cardID {
+		t.Fatalf("accepted room missing vow/card: %v", accRoom)
+	}
+
+	// Bob wins in 6 turns (< 8) -> unlocks vow_record_breaker!
+	settle2, _ := json.Marshal(map[string]any{
+		"battleId": "bat_v3_2", "roomCode": accRoom["roomCode"], "regionId": "huliyun",
+		"vowMask": 5, "vowCount": 2, "challengeCardId": cardID, "totalHeroTurns": 6,
+		"result": "victory", "wavesCleared": 2, "visualCombatBonus": 0,
+		"spiritShards": 100, "cosmeticCoins": 40, "passXp": 120,
+		"players": []map[string]string{{"playerId": "v3_bob"}},
+	})
+	req2, _ := http.NewRequest(http.MethodPost, ts.URL+"/internal/settlement", bytes.NewReader(settle2))
+	req2.Header.Set("X-Huli-Secret", "s3cr3t")
+	resp2, _ := http.DefaultClient.Do(req2)
+	var s2Body map[string]any
+	_ = json.NewDecoder(resp2.Body).Decode(&s2Body)
+	_ = resp2.Body.Close()
+	if s2Body["beatCardRecord"] != true {
+		t.Fatalf("expected beatCardRecord=true when beating 8 turns in 6 turns, got %v", s2Body)
+	}
+
+	// 6. Domestic unlicensed MiniGame compliance gate (HULI_MINIGAME_IAA_ONLY=1 disables IAP/gifting)
+	t.Setenv("HULI_MINIGAME_IAA_ONLY", "1")
+	if comp := ChannelComplianceFor("wechat_minigame"); comp.IapAllowed || comp.GiftAllowed || !comp.IaaAllowed {
+		t.Fatalf("unlicensed MiniGame IAA-only gate failed: %+v", comp)
+	}
+	status, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/purchase", alice.Token, map[string]string{"itemId": "banner_jade_gourd"})
+	if status != http.StatusForbidden {
+		t.Fatalf("expected 403 IAP blocked in HULI_MINIGAME_IAA_ONLY mode, got %d", status)
+	}
+}
+
 func doLogin(t *testing.T, baseURL, pid, nick, platform string) LoginResponse {
 	t.Helper()
 	b, _ := json.Marshal(LoginRequest{PlayerID: pid, Nickname: nick, Platform: platform})

@@ -49,6 +49,48 @@ type PassTier struct {
 	CombatBonus  int    `json:"combatBonus"` // HARD INVARIANT: MUST BE 0
 }
 
+type PassVolumeDef struct {
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	PriceCoins   int        `json:"priceCoins"`
+	NeverExpires bool       `json:"neverExpires"` // HARD INVARIANT: TRUE
+	SeasonReset  bool       `json:"seasonReset"`  // HARD INVARIANT: FALSE
+	CombatBonus  int        `json:"combatBonus"`  // HARD INVARIANT: 0
+	Description  string     `json:"description"`
+	Tiers        []PassTier `json:"tiers"`
+}
+
+type CosmeticBundleDef struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	ItemIDs     []string `json:"itemIds"`
+	DiscountBps int      `json:"discountBps"` // 8500 = 85% (15% off missing items only)
+	CombatBonus int      `json:"combatBonus"` // HARD INVARIANT: 0
+	Description string   `json:"description"`
+}
+
+type FestivalBoxDef struct {
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	GrantMode          string   `json:"grantMode"` // CHOOSE_ONE (never gacha!)
+	PriceCoins         int      `json:"priceCoins"`
+	OriginalPriceCoins int      `json:"originalPriceCoins"`
+	OptionItemIDs      []string `json:"optionItemIds"`
+	StartUnix          int64    `json:"startUnix"` // 0 = always active
+	EndUnix            int64    `json:"endUnix"`   // 0 = no end
+	CombatBonus        int      `json:"combatBonus"`
+	Description        string   `json:"description"`
+}
+
+type VowMeta struct {
+	Bit         int    `json:"bit"`
+	Mask        int    `json:"mask"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	CombatBonus int    `json:"combatBonus"`
+}
+
 type SpiritMeta struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
@@ -304,6 +346,48 @@ var FairShopCatalog = []ShopItem{
 		IconKey: "delivery/items/batch02/sigil_round.png",
 		Description: "购买后永久有效、绝不赛季清零逼肝，随时打几局即可逐步领满 1~4 档纯外观奖励，满级后溢出经验还可兑换往季追忆外观币。",
 	},
+	{
+		ID: "pass_peach_rain", Name: "桃溪青雨手记（永不过期）", Category: "pass", Tier: "never_expire_pass",
+		PriceCoins: 150, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
+		IconKey: "delivery/items/batch02/item_scroll.png",
+		Description: "永不绝版手记书架第 2 册：自由切换在研，解锁青玉阵纹与外观币，绝不赛季清零。",
+	},
+	{
+		ID: "pass_moon_lotus", Name: "月莲清暑手记（永不过期）", Category: "pass", Tier: "never_expire_pass",
+		PriceCoins: 150, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
+		IconKey: "delivery/items/batch02/sigil_square.png",
+		Description: "永不绝版手记书架第 3 册：自由切换在研，解锁招财约战卡底纹与外观币，绝不绝版。",
+	},
+	{
+		ID: "pass_cloud_autumn", Name: "云峰问道手记（永不过期）", Category: "pass", Tier: "never_expire_pass",
+		PriceCoins: 150, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, SeasonReset: false, Giftable: true,
+		IconKey: "delivery/items/batch02/reward_chest.png",
+		Description: "永不绝版手记书架第 4 册：自由切换在研，解锁五行金纹脚底阵纹与外观币。",
+	},
+	{
+		ID: "sigil_wuxing_gold", Name: "五行金纹·脚底阵纹", Category: "formation_sigil", Tier: "cosmetic",
+		PriceCoins: 90, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/sigil_round.png",
+		Description: "战斗全场脚底浮现金色五行道纹，全队与观战清晰可见（0 战斗数值）。",
+	},
+	{
+		ID: "sigil_lotus_jade", Name: "月莲青玉·脚底阵纹", Category: "formation_sigil", Tier: "cosmetic",
+		PriceCoins: 90, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/batch02/sigil_square.png",
+		Description: "战斗全场脚底浮现清凉月莲青玉阵纹（0 战斗数值）。",
+	},
+	{
+		ID: "card_frame_fortune", Name: "招财金箔·约战卡底纹", Category: "share_card_skin", Tier: "cosmetic",
+		PriceCoins: 70, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/item-contract-256.png",
+		Description: "签发试炼誓约战绩约战卡时展示招财金箔祥云底纹（0 战斗数值）。",
+	},
+	{
+		ID: "party_firework_pack", Name: "招财庆功礼炮（开黑房同乐）", Category: "celebration_firework", Tier: "cosmetic",
+		PriceCoins: 30, PriceCNY: 300, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/items/item-coin-256.png",
+		Description: "在 1~5 人开黑房内燃放庆功礼炮，全队触发喜庆特效并每人领取 +20 纯外观币红包（0 战力，周上限防刷）。",
+	},
 }
 
 var NeverExpirePassTiers = []PassTier{
@@ -311,6 +395,79 @@ var NeverExpirePassTiers = []PassTier{
 	{Tier: 2, RequiredXP: 250, RewardItemID: "emote_spring_pack", RewardName: "新春贺岁联机表情包", RewardCoins: 50, CombatBonus: 0},
 	{Tier: 3, RequiredXP: 450, RewardItemID: "banner_jade_gourd", RewardName: "青玉葫芦入场战旗", RewardCoins: 60, CombatBonus: 0},
 	{Tier: 4, RequiredXP: 700, RewardItemID: "mvp_golden_toad", RewardName: "金蟾纳福结算 MVP 动作", RewardCoins: 100, CombatBonus: 0},
+}
+
+// PassBookshelfCatalog provides 4 never-expiring travel pass volumes that never vanish (zero FOMO).
+var PassBookshelfCatalog = []PassVolumeDef{
+	{
+		ID: "pass_spring_journey", Name: "第 1 册 · 新春招财游历录", PriceCoins: 150, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
+		Description: "永不过期：含中国结头像框、新春表情包、青玉战旗与金蟾 MVP 动作。",
+		Tiers:       NeverExpirePassTiers,
+	},
+	{
+		ID: "pass_peach_rain", Name: "第 2 册 · 桃溪青雨游历录", PriceCoins: 150, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
+		Description: "永不过期：解锁月莲青玉脚底阵纹与 260 外观币，随时切换在研。",
+		Tiers: []PassTier{
+			{Tier: 1, RequiredXP: 100, RewardName: "桃溪迎风外显币礼", RewardCoins: 50, CombatBonus: 0},
+			{Tier: 2, RequiredXP: 250, RewardItemID: "sigil_lotus_jade", RewardName: "月莲青玉·脚底阵纹", RewardCoins: 50, CombatBonus: 0},
+			{Tier: 3, RequiredXP: 450, RewardName: "青雨游历外观币礼", RewardCoins: 60, CombatBonus: 0},
+			{Tier: 4, RequiredXP: 700, RewardName: "桃溪典藏回馈币礼", RewardCoins: 100, CombatBonus: 0},
+		},
+	},
+	{
+		ID: "pass_moon_lotus", Name: "第 3 册 · 月莲清暑游历录", PriceCoins: 150, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
+		Description: "永不过期：解锁招财金箔约战卡底纹与 260 外观币。",
+		Tiers: []PassTier{
+			{Tier: 1, RequiredXP: 100, RewardName: "月莲清风外观币礼", RewardCoins: 50, CombatBonus: 0},
+			{Tier: 2, RequiredXP: 250, RewardItemID: "card_frame_fortune", RewardName: "招财金箔·约战卡底纹", RewardCoins: 50, CombatBonus: 0},
+			{Tier: 3, RequiredXP: 450, RewardName: "夏夜流萤外观币礼", RewardCoins: 60, CombatBonus: 0},
+			{Tier: 4, RequiredXP: 700, RewardName: "月莲典藏回馈币礼", RewardCoins: 100, CombatBonus: 0},
+		},
+	},
+	{
+		ID: "pass_cloud_autumn", Name: "第 4 册 · 云峰问道游历录", PriceCoins: 150, NeverExpires: true, SeasonReset: false, CombatBonus: 0,
+		Description: "永不过期：解锁五行金纹脚底阵纹与 260 外观币。",
+		Tiers: []PassTier{
+			{Tier: 1, RequiredXP: 100, RewardName: "云峰初览外观币礼", RewardCoins: 50, CombatBonus: 0},
+			{Tier: 2, RequiredXP: 250, RewardItemID: "sigil_wuxing_gold", RewardName: "五行金纹·脚底阵纹", RewardCoins: 50, CombatBonus: 0},
+			{Tier: 3, RequiredXP: 450, RewardName: "金秋问道外观币礼", RewardCoins: 60, CombatBonus: 0},
+			{Tier: 4, RequiredXP: 700, RewardName: "云峰典藏回馈币礼", RewardCoins: 100, CombatBonus: 0},
+		},
+	},
+}
+
+// CosmeticBundleCatalog provides Steam-style Complete-the-Set 8.5x (15% off) bundles charging ONLY for missing items.
+var CosmeticBundleCatalog = []CosmeticBundleDef{
+	{
+		ID: "bundle_spring_collection", Name: "新春招财典藏补齐包（缺口8.5折）",
+		ItemIDs:     []string{"skin_caishen_xiaoman", "room_spring_fortune", "resonance_spring_lantern", "banner_jade_gourd", "mvp_golden_toad", "frame_spring_knot", "emote_spring_pack"},
+		DiscountBps: 8500, CombatBonus: 0,
+		Description: "Steam 式智能补齐：只按尚未拥有的件数计算 8.5 折，绝不重复收费（0 数值）。",
+	},
+	{
+		ID: "bundle_battle_showcase", Name: "开黑排面三件套补齐包（缺口8.5折）",
+		ItemIDs:     []string{"sigil_wuxing_gold", "sigil_lotus_jade", "card_frame_fortune"},
+		DiscountBps: 8500, CombatBonus: 0,
+		Description: "脚底阵纹 + 约战卡底纹全队高频曝光组合，按缺失项自动 8.5 折（0 数值）。",
+	},
+}
+
+// FestivalBoxCatalog provides deterministic CHOOSE_ONE cosmetic gift boxes (zero gacha randomness).
+var FestivalBoxCatalog = []FestivalBoxDef{
+	{
+		ID: "fest_spring_choose_one", Name: "新春纯外观四选一自选匣",
+		GrantMode: "CHOOSE_ONE", PriceCoins: 85, OriginalPriceCoins: 120,
+		OptionItemIDs: []string{"skin_caishen_xiaoman", "sigil_wuxing_gold", "sigil_lotus_jade", "card_frame_fortune"},
+		StartUnix:     0, EndUnix: 0, CombatBonus: 0,
+		Description: "拒绝随机抽卡！直接自选 4 款纯外观之一立即入库，绝无凑数废品（0 战斗数值）。",
+	},
+}
+
+var VowCatalog = []VowMeta{
+	{Bit: 0, Mask: 1, ID: "vow_no_heal", Name: "断泉硬抗", Description: "禁用友方技能治疗（护盾与免死印仍生效）"},
+	{Bit: 1, Mask: 2, ID: "vow_no_resonance", Name: "绝鸣孤勇", Description: "禁用全队乾坤共鸣，纯靠技能连携破阵"},
+	{Bit: 2, Mask: 4, ID: "vow_iron_boss", Name: "玄甲魁首", Description: "首领墨沼魁开场额外获 20% 护盾且更频繁蓄力"},
+	{Bit: 3, Mask: 8, ID: "vow_tight_pace", Name: "疾风限刻", Description: "敌方行动条推进 +15%，拒绝拖延磨血"},
 }
 
 const (
@@ -326,7 +483,19 @@ var AchievementCatalog = []AchievementDef{
 	{ID: "boss_mozhao_slayer", Name: "镇伏墨沼魁", Description: "击败首领墨沼魁", RewardCoins: 80},
 	{ID: "endless_survivor", Name: "无尽问道", Description: "在无尽试炼模式通关至少 3 波并成功撤离或告捷", RewardCoins: 100},
 	{ID: "no_down_clear", Name: "金身不破", Description: "全员零阵亡完成秘境", RewardCoins: 80},
+	{ID: "vow_challenger_clear", Name: "誓约破阵", Description: "勾选至少 1 条自选试炼誓约并成功告捷", RewardCoins: 80},
+	{ID: "vow_record_breaker", Name: "破友纪录", Description: "接受好友约战卡并以更少行动手数打破原纪录", RewardCoins: 100},
 }
+
+const (
+	WeeklyRewardedAdCap      = 14  // UTC+8 Monday 05:00 weekly cap (anti-chore: zero daily reset!)
+	WeeklyTrialAdCap         = 7   // Weekly cap for ad-renewed 1h cosmetic trials
+	WeeklyCelebrationCoinCap = 200 // Account weekly cap for claiming teammates' room fireworks
+	TrialDurationSeconds     = 3600
+	CelebrationRewardCoins   = 20
+	FireworkPriceCoins       = 30
+	MaxChallengeCardsPerUser = 10
+)
 
 // ValidateFairCatalog enforces zero Pay-to-Win and zero gacha-for-power at startup and purchase time.
 func ValidateFairCatalog(items []ShopItem) error {
@@ -341,12 +510,74 @@ func ValidateFairCatalog(items []ShopItem) error {
 			return fmt.Errorf("fair monetization violation: pass %s must never expire and never season-reset", it.ID)
 		}
 	}
-	for _, pt := range NeverExpirePassTiers {
-		if pt.CombatBonus != 0 {
-			return fmt.Errorf("fair monetization violation: pass tier %d has combatBonus=%d (must be 0)", pt.Tier, pt.CombatBonus)
+	for _, vol := range PassBookshelfCatalog {
+		if vol.CombatBonus != 0 || vol.SeasonReset || !vol.NeverExpires {
+			return fmt.Errorf("fair monetization violation: pass volume %s violates never-expire/zero-P2W", vol.ID)
+		}
+		for _, pt := range vol.Tiers {
+			if pt.CombatBonus != 0 {
+				return fmt.Errorf("fair monetization violation: pass %s tier %d has combatBonus=%d", vol.ID, pt.Tier, pt.CombatBonus)
+			}
+		}
+	}
+	for _, b := range CosmeticBundleCatalog {
+		if b.CombatBonus != 0 || b.DiscountBps <= 0 || b.DiscountBps >= 10000 {
+			return fmt.Errorf("fair monetization violation: bundle %s invalid", b.ID)
+		}
+	}
+	for _, fb := range FestivalBoxCatalog {
+		if fb.CombatBonus != 0 || fb.GrantMode != "CHOOSE_ONE" || len(fb.OptionItemIDs) < 2 {
+			return fmt.Errorf("fair monetization violation: festival box %s must be deterministic CHOOSE_ONE with 0 combatBonus", fb.ID)
 		}
 	}
 	return nil
+}
+
+func CurrentWeekKey(now time.Time) int {
+	cst := time.FixedZone("UTC+8", 8*3600)
+	anchor := time.Date(2026, 1, 5, 5, 0, 0, 0, cst)
+	localNow := now.In(cst)
+	weeks := int(localNow.Sub(anchor) / (7 * 24 * time.Hour))
+	if localNow.Before(anchor) {
+		weeks--
+	}
+	return 202600 + weeks
+}
+
+func FindPassVolume(id string) (PassVolumeDef, bool) {
+	for _, v := range PassBookshelfCatalog {
+		if v.ID == id {
+			return v, true
+		}
+	}
+	return PassVolumeDef{}, false
+}
+
+func FindCosmeticBundle(id string) (CosmeticBundleDef, bool) {
+	for _, b := range CosmeticBundleCatalog {
+		if b.ID == id {
+			return b, true
+		}
+	}
+	return CosmeticBundleDef{}, false
+}
+
+func FindFestivalBox(id string) (FestivalBoxDef, bool) {
+	for _, f := range FestivalBoxCatalog {
+		if f.ID == id {
+			return f, true
+		}
+	}
+	return FestivalBoxDef{}, false
+}
+
+func IsTrialEligibleCategory(cat string) bool {
+	switch cat {
+	case "skin", "room_theme", "resonance_fx", "formation_sigil", "share_card_skin", "banner", "mvp_pose", "avatar_frame", "emote_pack":
+		return true
+	default:
+		return false
+	}
 }
 
 func CurrentWeeklyWuXing(now time.Time) WeeklyWuXingMeta {

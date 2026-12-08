@@ -39,23 +39,34 @@ type SpiritProgress struct {
 }
 
 type CloudSave struct {
-	Version              int              `json:"version"`
-	UpdatedAtUnix        int64            `json:"updatedAtUnix"`
-	SpiritShards         int              `json:"spiritShards"`
-	CosmeticCoins        int              `json:"cosmeticCoins"`
-	PassOwned            bool             `json:"passOwned"`
-	PassXP               int              `json:"passXp"`
-	PassClaimedTier      int              `json:"passClaimedTier"`
-	PassOverflowClaimed  int              `json:"passOverflowClaimed"`
-	AdFreeOwned          bool             `json:"adFreeOwned"`
-	EquippedSpiritID     string           `json:"equippedSpiritId"`
-	EquippedSkinID       string           `json:"equippedSkinId"`
-	EquippedRoomThemeID  string           `json:"equippedRoomThemeId"`
-	EquippedEmotePackID  string           `json:"equippedEmotePackId"`
-	OwnedCosmetics       []string         `json:"ownedCosmetics"`
-	UnlockedAchievements []string         `json:"unlockedAchievements"`
-	Spirits              []SpiritProgress `json:"spirits"`
-	BattlesCompleted     int              `json:"battlesCompleted"`
+	Version                  int                  `json:"version"`
+	UpdatedAtUnix            int64                `json:"updatedAtUnix"`
+	SpiritShards             int                  `json:"spiritShards"`
+	CosmeticCoins            int                  `json:"cosmeticCoins"`
+	PassOwned                bool                 `json:"passOwned"`
+	PassXP                   int                  `json:"passXp"`
+	PassClaimedTier          int                  `json:"passClaimedTier"`
+	PassOverflowClaimed      int                  `json:"passOverflowClaimed"`
+	ActivePassID             string               `json:"activePassId"`
+	PassVolumes              []PassVolumeProgress `json:"passVolumes"`
+	AdFreeOwned              bool                 `json:"adFreeOwned"`
+	EquippedSpiritID         string               `json:"equippedSpiritId"`
+	EquippedSkinID           string               `json:"equippedSkinId"`
+	EquippedRoomThemeID      string               `json:"equippedRoomThemeId"`
+	EquippedEmotePackID      string               `json:"equippedEmotePackId"`
+	EquippedFormationSigilID string               `json:"equippedFormationSigilId"`
+	EquippedShareCardSkinID  string               `json:"equippedShareCardSkinId"`
+	CelebrationFireworks     int                  `json:"celebrationFireworks"`
+	OwnedCosmetics           []string             `json:"ownedCosmetics"`
+	UsedFreeTrials           []string             `json:"usedFreeTrials"`
+	ActiveTrials             []CosmeticTrial      `json:"activeTrials"`
+	WeeklyKey                int                  `json:"weeklyKey"`
+	WeeklyAdClaims           int                  `json:"weeklyAdClaims"`
+	WeeklyTrialAdClaims      int                  `json:"weeklyTrialAdClaims"`
+	WeeklyCelebrationCoins   int                  `json:"weeklyCelebrationCoins"`
+	UnlockedAchievements     []string             `json:"unlockedAchievements"`
+	Spirits                  []SpiritProgress     `json:"spirits"`
+	BattlesCompleted         int                  `json:"battlesCompleted"`
 }
 
 type PlayerAccount struct {
@@ -78,38 +89,46 @@ type RoomMember struct {
 	EquippedSkinID      string `json:"equippedSkinId"`
 	EquippedRoomThemeID string `json:"equippedRoomThemeId"`
 	EquippedEmotePackID string `json:"equippedEmotePackId"`
+	FormationSigilID    string `json:"formationSigilId"`
+	AdFreeOwned         bool   `json:"adFreeOwned"`
 	Ready               bool   `json:"ready"`
 	IsAI                bool   `json:"isAi"`
 }
 
 type CoopRoom struct {
-	RoomCode          string       `json:"roomCode"`
-	HostPlayerID      string       `json:"hostPlayerId"`
-	RegionID          string       `json:"regionId"`
-	DurationMinutes   int          `json:"durationMinutes"`
-	FormationID       string       `json:"formationId"`
-	WeeklyAffixID     string       `json:"weeklyAffixId"`
-	WeeklyAffixName   string       `json:"weeklyAffixName"`
-	Affixes           []string     `json:"affixes"`
-	Status            string       `json:"status"` // waiting, in_battle, finished
-	BattleID          string       `json:"battleId"`
-	SharedVisualTheme string       `json:"sharedVisualTheme"`
-	SharedVisualOwner string       `json:"sharedVisualOwner"`
-	VisualCombatBonus int          `json:"visualCombatBonus"` // ALWAYS 0
-	Members           []RoomMember `json:"members"`
+	RoomCode          string            `json:"roomCode"`
+	HostPlayerID      string            `json:"hostPlayerId"`
+	RegionID          string            `json:"regionId"`
+	DurationMinutes   int               `json:"durationMinutes"`
+	FormationID       string            `json:"formationId"`
+	WeeklyAffixID     string            `json:"weeklyAffixId"`
+	WeeklyAffixName   string            `json:"weeklyAffixName"`
+	VowMask           int               `json:"vowMask"`
+	ChallengeCardID   string            `json:"challengeCardId"`
+	Affixes           []string          `json:"affixes"`
+	Status            string            `json:"status"` // waiting, in_battle, finished
+	BattleID          string            `json:"battleId"`
+	SharedVisualTheme string            `json:"sharedVisualTheme"`
+	SharedVisualOwner string            `json:"sharedVisualOwner"`
+	VisualCombatBonus int               `json:"visualCombatBonus"` // ALWAYS 0
+	Members           []RoomMember      `json:"members"`
+	Celebrations      []RoomCelebration `json:"celebrations"`
 	tickets           map[string]string
 }
 
 type Server struct {
-	cfg          ServerConfig
-	mu           sync.RWMutex
-	players      map[string]*PlayerAccount
-	tokens       map[string]string // token -> playerID
-	rooms        map[string]*CoopRoom
-	settled      map[string]bool
-	matchTickets map[string]*MatchTicket
-	matchOrder   []string
-	httpCli      *http.Client
+	cfg            ServerConfig
+	mu             sync.RWMutex
+	players        map[string]*PlayerAccount
+	tokens         map[string]string // token -> playerID
+	rooms          map[string]*CoopRoom
+	settled        map[string]bool
+	matchTickets   map[string]*MatchTicket
+	matchOrder     []string
+	battleRecords  map[string]BattleWinRecord
+	challengeCards map[string]*ChallengeCard
+	challengeOrder []string
+	httpCli        *http.Client
 }
 
 func NewServer(cfg ServerConfig) (*Server, error) {
@@ -128,14 +147,17 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		cfg.BattleWsBaseURL = wsBase
 	}
 	s := &Server{
-		cfg:          cfg,
-		players:      make(map[string]*PlayerAccount),
-		tokens:       make(map[string]string),
-		rooms:        make(map[string]*CoopRoom),
-		settled:      make(map[string]bool),
-		matchTickets: make(map[string]*MatchTicket),
-		matchOrder:   make([]string, 0),
-		httpCli:      &http.Client{Timeout: 6 * time.Second},
+		cfg:            cfg,
+		players:        make(map[string]*PlayerAccount),
+		tokens:         make(map[string]string),
+		rooms:          make(map[string]*CoopRoom),
+		settled:        make(map[string]bool),
+		matchTickets:   make(map[string]*MatchTicket),
+		matchOrder:     make([]string, 0),
+		battleRecords:  make(map[string]BattleWinRecord),
+		challengeCards: make(map[string]*ChallengeCard),
+		challengeOrder: make([]string, 0),
+		httpCli:        &http.Client{Timeout: 6 * time.Second},
 	}
 	s.loadFromDisk()
 	return s, nil
@@ -150,12 +172,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/spirits", s.handleSpirits)
 	mux.HandleFunc("/api/spirits/upgrade", s.handleSpiritUpgrade)
 	mux.HandleFunc("/api/spirits/loadout", s.handleSpiritLoadout)
+	mux.HandleFunc("/api/cosmetics/trial", s.handleCosmeticTrial)
 	mux.HandleFunc("/api/shop/catalog", s.handleShopCatalog)
 	mux.HandleFunc("/api/shop/purchase", s.handleShopPurchase)
+	mux.HandleFunc("/api/shop/buy-bundle", s.handleShopBuyBundle)
+	mux.HandleFunc("/api/shop/buy-festival-box", s.handleShopBuyFestivalBox)
 	mux.HandleFunc("/api/shop/equip", s.handleShopEquip)
 	mux.HandleFunc("/api/shop/gift", s.handleShopGift)
 	mux.HandleFunc("/api/ads/rewarded", s.handleRewardedAd)
 	mux.HandleFunc("/api/pass/status", s.handlePassStatus)
+	mux.HandleFunc("/api/pass/select", s.handlePassSelect)
 	mux.HandleFunc("/api/pass/claim", s.handlePassClaim)
 	mux.HandleFunc("/api/pass/claim-overflow", s.handlePassClaimOverflow)
 	mux.HandleFunc("/api/achievements", s.handleAchievements)
@@ -165,6 +191,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/match/status", s.handleMatchStatus)
 	mux.HandleFunc("/api/match/cancel", s.handleMatchCancel)
 	mux.HandleFunc("/api/match/fill-ai", s.handleMatchFillAI)
+	mux.HandleFunc("/api/challenges", s.handleChallengesRoot)
+	mux.HandleFunc("/api/challenges/", s.handleChallengeAction)
 	mux.HandleFunc("/internal/settlement", s.handleSettlementCallback)
 	return corsMiddleware(mux)
 }
@@ -204,9 +232,11 @@ type LoginResponse struct {
 	PlatformTier  string            `json:"platformTier"`
 	Token         string            `json:"token"`
 	Policy        FairPlayPolicy    `json:"policy"`
+	Compliance    ChannelCompliance `json:"compliance"`
 	Save          CloudSave         `json:"save"`
 	Regions       []RegionMeta      `json:"regions"`
 	Spirits       []SpiritMeta      `json:"spirits"`
+	Vows          []VowMeta         `json:"vows"`
 	CurrentWeekly WeeklyWuXingMeta  `json:"currentWeekly"`
 	CurrentSeason SeasonalThemeMeta `json:"currentSeason"`
 }
@@ -260,9 +290,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		PlatformTier:  acc.PlatformTier,
 		Token:         tok,
 		Policy:        DefaultFairPlayPolicy(),
+		Compliance:    ChannelComplianceFor(acc.Platform),
 		Save:          cloneSave(acc.Save),
 		Regions:       LaunchRegions,
 		Spirits:       LaunchSpirits,
+		Vows:          VowCatalog,
 		CurrentWeekly: CurrentWeeklyWuXing(time.Now()),
 		CurrentSeason: CurrentSeasonalTheme(time.Now()),
 	}
@@ -334,6 +366,7 @@ func (s *Server) handleRotationCurrent(w http.ResponseWriter, r *http.Request) {
 		"formations":     FreeFormationCatalog,
 		"openings":       FreeOpeningCatalog,
 		"passives":       FreePassiveCatalog,
+		"vows":           VowCatalog,
 	})
 }
 
@@ -434,10 +467,24 @@ func (s *Server) handleSpiritUpgrade(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleShopCatalog(w http.ResponseWriter, r *http.Request) {
+	var owned []string
+	platform := r.Header.Get("X-Platform")
+	if acc := s.authPlayer(r); acc != nil {
+		s.mu.RLock()
+		owned = append([]string(nil), acc.Save.OwnedCosmetics...)
+		if platform == "" {
+			platform = acc.Platform
+		}
+		s.mu.RUnlock()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"policy":    DefaultFairPlayPolicy(),
-		"items":     FairShopCatalog,
-		"passTiers": NeverExpirePassTiers,
+		"policy":        DefaultFairPlayPolicy(),
+		"compliance":    ChannelComplianceFor(platform),
+		"items":         FairShopCatalog,
+		"passTiers":     NeverExpirePassTiers,
+		"bookshelf":     PassBookshelfCatalog,
+		"bundles":       buildBundleQuotes(owned),
+		"festivalBoxes": buildFestivalBoxes(time.Now().Unix()),
 	})
 }
 
@@ -449,6 +496,10 @@ func (s *Server) handleShopPurchase(w http.ResponseWriter, r *http.Request) {
 	acc := s.authPlayer(r)
 	if acc == nil {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !ChannelComplianceFor(acc.Platform).IapAllowed {
+		writeErr(w, http.StatusForbidden, "IAP disabled in current channel compliance mode")
 		return
 	}
 	var req struct {
@@ -471,12 +522,32 @@ func (s *Server) handleShopPurchase(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Repeatable social celebration firework consumable (0 combat power!)
+	if item.Category == "celebration_firework" {
+		if acc.Save.CosmeticCoins < item.PriceCoins {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient cosmeticCoins (need %d, have %d)", item.PriceCoins, acc.Save.CosmeticCoins))
+			return
+		}
+		acc.Save.CosmeticCoins -= item.PriceCoins
+		acc.Save.CelebrationFireworks++
+		acc.Save.Version++
+		acc.Save.UpdatedAtUnix = time.Now().Unix()
+		s.saveToDiskLocked()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"purchased":   true,
+			"combatBonus": 0,
+			"item":        item,
+			"save":        cloneSave(acc.Save),
+		})
+		return
+	}
+
 	if containsString(acc.Save.OwnedCosmetics, item.ID) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"purchased": false,
+			"purchased":    false,
 			"alreadyOwned": true,
-			"item":      item,
-			"save":      cloneSave(acc.Save),
+			"item":         item,
+			"save":         cloneSave(acc.Save),
 		})
 		return
 	}
@@ -488,18 +559,7 @@ func (s *Server) handleShopPurchase(w http.ResponseWriter, r *http.Request) {
 		acc.Save.CosmeticCoins -= item.PriceCoins
 	}
 	acc.Save.OwnedCosmetics = append(acc.Save.OwnedCosmetics, item.ID)
-	switch item.Category {
-	case "ad_free_card":
-		acc.Save.AdFreeOwned = true
-	case "pass":
-		acc.Save.PassOwned = true
-	case "room_theme":
-		acc.Save.EquippedRoomThemeID = item.ID
-	case "skin":
-		acc.Save.EquippedSkinID = item.ID
-	case "emote_pack":
-		acc.Save.EquippedEmotePackID = item.ID
-	}
+	applyOwnedCosmeticAutoEquipLocked(&acc.Save, item)
 	acc.Save.Version++
 	acc.Save.UpdatedAtUnix = time.Now().Unix()
 	s.saveToDiskLocked()
@@ -539,14 +599,7 @@ func (s *Server) handleShopEquip(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "item not owned")
 		return
 	}
-	switch item.Category {
-	case "room_theme":
-		acc.Save.EquippedRoomThemeID = item.ID
-	case "skin":
-		acc.Save.EquippedSkinID = item.ID
-	case "emote_pack":
-		acc.Save.EquippedEmotePackID = item.ID
-	}
+	applyOwnedCosmeticAutoEquipLocked(&acc.Save, item)
 	acc.Save.Version++
 	acc.Save.UpdatedAtUnix = time.Now().Unix()
 	s.saveToDiskLocked()
@@ -561,6 +614,10 @@ func (s *Server) handleShopGift(w http.ResponseWriter, r *http.Request) {
 	sender := s.authPlayer(r)
 	if sender == nil {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !ChannelComplianceFor(sender.Platform).GiftAllowed {
+		writeErr(w, http.StatusForbidden, "gifting disabled in current channel compliance mode")
 		return
 	}
 	var req struct {
@@ -583,15 +640,18 @@ func (s *Server) handleShopGift(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "recipient not found")
 		return
 	}
+	if containsString(recipient.Save.OwnedCosmetics, item.ID) {
+		writeErr(w, http.StatusBadRequest, "recipient already owns this cosmetic")
+		return
+	}
 	if sender.Save.CosmeticCoins < item.PriceCoins {
 		writeErr(w, http.StatusBadRequest, "insufficient cosmeticCoins for gift")
 		return
 	}
 	sender.Save.CosmeticCoins -= item.PriceCoins
-	if !containsString(recipient.Save.OwnedCosmetics, item.ID) {
-		recipient.Save.OwnedCosmetics = append(recipient.Save.OwnedCosmetics, item.ID)
-		recipient.Save.Version++
-	}
+	recipient.Save.OwnedCosmetics = append(recipient.Save.OwnedCosmetics, item.ID)
+	applyOwnedCosmeticAutoEquipLocked(&recipient.Save, item)
+	recipient.Save.Version++
 	sender.Save.Version++
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -625,25 +685,33 @@ func (s *Server) handleRewardedAd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "forced ads forbidden: voluntaryOptIn must be true")
 		return
 	}
+	now := time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	ensureWeeklyCountersLocked(&acc.Save, now)
+	if acc.Save.WeeklyAdClaims >= WeeklyRewardedAdCap {
+		writeErr(w, http.StatusBadRequest, "weekly voluntary ad quota reached (resets Monday 05:00 UTC+8)")
+		return
+	}
 	skippedByCard := acc.Save.AdFreeOwned
 	if !skippedByCard && !req.AdCompleted {
 		writeErr(w, http.StatusBadRequest, "watch voluntary rewarded ad or buy card_permanent_ad_free")
 		return
 	}
+	acc.Save.WeeklyAdClaims++
 	acc.Save.CosmeticCoins += 30
 	acc.Save.SpiritShards += 25
 	acc.Save.Version++
-	acc.Save.UpdatedAtUnix = time.Now().Unix()
+	acc.Save.UpdatedAtUnix = now.Unix()
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"granted":       true,
-		"skippedByCard": skippedByCard,
-		"rewardCoins":   30,
-		"rewardShards":  25,
-		"combatBonus":   0,
-		"save":          cloneSave(acc.Save),
+		"granted":         true,
+		"skippedByCard":   skippedByCard,
+		"rewardCoins":     30,
+		"rewardShards":    25,
+		"weeklyRemaining": WeeklyRewardedAdCap - acc.Save.WeeklyAdClaims,
+		"combatBonus":     0,
+		"save":            cloneSave(acc.Save),
 	})
 }
 
@@ -653,18 +721,10 @@ func (s *Server) handlePassStatus(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	s.mu.RLock()
-	save := cloneSave(acc.Save)
-	s.mu.RUnlock()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"passId":       "pass_spring_journey",
-		"neverExpires": true,
-		"seasonReset":  false,
-		"owned":        save.PassOwned,
-		"xp":           save.PassXP,
-		"claimedTier":  save.PassClaimedTier,
-		"tiers":        NeverExpirePassTiers,
-	})
+	s.mu.Lock()
+	payload := buildPassStatusPayload(&acc.Save)
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) handlePassClaim(w http.ResponseWriter, r *http.Request) {
@@ -678,7 +738,8 @@ func (s *Server) handlePassClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Tier int `json:"tier"`
+		PassID string `json:"passId"`
+		Tier   int    `json:"tier"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -686,19 +747,25 @@ func (s *Server) handlePassClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !acc.Save.PassOwned {
-		writeErr(w, http.StatusForbidden, "purchase pass_spring_journey first")
+	prog := findVolumeProgressLocked(&acc.Save, req.PassID)
+	volDef, ok := FindPassVolume(prog.PassID)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "pass volume not found")
 		return
 	}
-	expectedTier := acc.Save.PassClaimedTier + 1
+	if !prog.Owned {
+		writeErr(w, http.StatusForbidden, "purchase "+volDef.ID+" first")
+		return
+	}
+	expectedTier := prog.ClaimedTier + 1
 	if req.Tier != expectedTier {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("must claim tiers sequentially: expected tier %d, got %d", expectedTier, req.Tier))
 		return
 	}
 	var tierDef *PassTier
-	for i := range NeverExpirePassTiers {
-		if NeverExpirePassTiers[i].Tier == req.Tier {
-			tierDef = &NeverExpirePassTiers[i]
+	for i := range volDef.Tiers {
+		if volDef.Tiers[i].Tier == req.Tier {
+			tierDef = &volDef.Tiers[i]
 			break
 		}
 	}
@@ -706,19 +773,24 @@ func (s *Server) handlePassClaim(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "tier not found")
 		return
 	}
-	if acc.Save.PassXP < tierDef.RequiredXP {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient pass XP (need %d, have %d)", tierDef.RequiredXP, acc.Save.PassXP))
+	if prog.XP < tierDef.RequiredXP {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("insufficient pass XP (need %d, have %d)", tierDef.RequiredXP, prog.XP))
 		return
 	}
-	acc.Save.PassClaimedTier = tierDef.Tier
+	prog.ClaimedTier = tierDef.Tier
 	acc.Save.CosmeticCoins += tierDef.RewardCoins
 	if tierDef.RewardItemID != "" && !containsString(acc.Save.OwnedCosmetics, tierDef.RewardItemID) {
 		acc.Save.OwnedCosmetics = append(acc.Save.OwnedCosmetics, tierDef.RewardItemID)
+		if it, ok := FindShopItem(tierDef.RewardItemID); ok {
+			applyOwnedCosmeticAutoEquipLocked(&acc.Save, it)
+		}
 	}
+	syncLegacyPassFieldsLocked(&acc.Save)
 	acc.Save.Version++
 	acc.Save.UpdatedAtUnix = time.Now().Unix()
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
+		"passId":       volDef.ID,
 		"claimedTier":  tierDef.Tier,
 		"rewardItemId": tierDef.RewardItemID,
 		"rewardCoins":  tierDef.RewardCoins,
@@ -739,25 +811,33 @@ func (s *Server) handlePassClaimOverflow(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	var req struct {
+		PassID string `json:"passId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !acc.Save.PassOwned || acc.Save.PassClaimedTier < PassMaxTier {
+	prog := findVolumeProgressLocked(&acc.Save, req.PassID)
+	if !prog.Owned || prog.ClaimedTier < PassMaxTier {
 		writeErr(w, http.StatusBadRequest, "complete tiers 1..4 of the never-expiring pass first")
 		return
 	}
-	availableSteps := (acc.Save.PassXP - PassFinalTierRequiredXP) / PassOverflowStepXP
-	if availableSteps <= acc.Save.PassOverflowClaimed {
+	availableSteps := (prog.XP - PassFinalTierRequiredXP) / PassOverflowStepXP
+	if availableSteps <= prog.OverflowClaimed {
 		writeErr(w, http.StatusBadRequest, "no overflow catch-up steps available yet")
 		return
 	}
-	claimSteps := availableSteps - acc.Save.PassOverflowClaimed
-	acc.Save.PassOverflowClaimed = availableSteps
+	claimSteps := availableSteps - prog.OverflowClaimed
+	prog.OverflowClaimed = availableSteps
+	syncLegacyPassFieldsLocked(&acc.Save)
 	rewardCoins := claimSteps * PassOverflowRewardCoins
 	acc.Save.CosmeticCoins += rewardCoins
 	acc.Save.Version++
 	acc.Save.UpdatedAtUnix = time.Now().Unix()
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
+		"passId":       prog.PassID,
 		"claimedSteps": claimSteps,
 		"rewardCoins":  rewardCoins,
 		"neverExpires": true,
@@ -807,11 +887,17 @@ func (s *Server) handleRoomsRoot(w http.ResponseWriter, r *http.Request) {
 			RegionID        string   `json:"regionId"`
 			DurationMinutes int      `json:"durationMinutes"`
 			FormationID     string   `json:"formationId"`
+			VowMask         int      `json:"vowMask"`
+			ChallengeCardID string   `json:"challengeCardId"`
 			Affixes         []string `json:"affixes"`
 			SpiritID        string   `json:"spiritId"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		if req.VowMask < 0 || req.VowMask > 0x0F {
+			writeErr(w, http.StatusBadRequest, "invalid vowMask (must be 0..15)")
 			return
 		}
 		if req.RegionID == "" {
@@ -843,9 +929,12 @@ func (s *Server) handleRoomsRoot(w http.ResponseWriter, r *http.Request) {
 			FormationID:     formation.ID,
 			WeeklyAffixID:   weekly.ID,
 			WeeklyAffixName: weekly.Name,
+			VowMask:         req.VowMask,
+			ChallengeCardID: req.ChallengeCardID,
 			Affixes:         affixes,
 			Status:          "waiting",
 			Members:         []RoomMember{memberFromAccount(acc, spiritID, true)},
+			Celebrations:    make([]RoomCelebration, 0),
 			tickets:         make(map[string]string),
 		}
 		recomputeSharedVisualLocked(rm)
@@ -880,6 +969,10 @@ func (s *Server) handleRoomAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
+	if len(parts) == 3 && parts[1] == "celebrate" && parts[2] == "claim" && r.Method == http.MethodPost {
+		s.handleRoomCelebrateClaim(w, r, acc, parts[0])
+		return
+	}
 	if len(parts) != 2 || r.Method != http.MethodPost {
 		writeErr(w, http.StatusBadRequest, "invalid room route")
 		return
@@ -887,6 +980,9 @@ func (s *Server) handleRoomAction(w http.ResponseWriter, r *http.Request) {
 	code, action := parts[0], parts[1]
 
 	switch action {
+	case "celebrate":
+		s.handleRoomCelebrate(w, r, acc, code)
+		return
 	case "join":
 		var req struct {
 			SpiritID string `json:"spiritId"`
@@ -1036,30 +1132,34 @@ type battleTicketGrant struct {
 func (s *Server) createBattleOnServer(rm *CoopRoom) (string, string, []battleTicketGrant, error) {
 	s.mu.RLock()
 	type seed struct {
-		PlayerID       string `json:"playerId"`
-		Nickname       string `json:"nickname"`
-		SpiritID       string `json:"spiritId"`
-		SpiritLevel    int    `json:"spiritLevel"`
-		OpeningSkillID string `json:"openingSkillId"`
-		Passive1ID     string `json:"passive1Id"`
-		Passive2ID     string `json:"passive2Id"`
-		EquippedSkinID string `json:"equippedSkinId"`
-		EmotePackID    string `json:"emotePackId"`
-		IsAI           bool   `json:"isAi"`
+		PlayerID         string `json:"playerId"`
+		Nickname         string `json:"nickname"`
+		SpiritID         string `json:"spiritId"`
+		SpiritLevel      int    `json:"spiritLevel"`
+		OpeningSkillID   string `json:"openingSkillId"`
+		Passive1ID       string `json:"passive1Id"`
+		Passive2ID       string `json:"passive2Id"`
+		EquippedSkinID   string `json:"equippedSkinId"`
+		FormationSigilID string `json:"formationSigilId"`
+		EmotePackID      string `json:"emotePackId"`
+		AdFreeOwned      bool   `json:"adFreeOwned"`
+		IsAI             bool   `json:"isAi"`
 	}
 	seeds := make([]seed, 0, len(rm.Members))
 	for _, m := range rm.Members {
 		seeds = append(seeds, seed{
-			PlayerID:       m.PlayerID,
-			Nickname:       m.Nickname,
-			SpiritID:       m.SpiritID,
-			SpiritLevel:    m.SpiritLevel,
-			OpeningSkillID: m.OpeningSkillID,
-			Passive1ID:     m.Passive1ID,
-			Passive2ID:     m.Passive2ID,
-			EquippedSkinID: m.EquippedSkinID,
-			EmotePackID:    m.EquippedEmotePackID,
-			IsAI:           m.IsAI,
+			PlayerID:         m.PlayerID,
+			Nickname:         m.Nickname,
+			SpiritID:         m.SpiritID,
+			SpiritLevel:      m.SpiritLevel,
+			OpeningSkillID:   m.OpeningSkillID,
+			Passive1ID:       m.Passive1ID,
+			Passive2ID:       m.Passive2ID,
+			EquippedSkinID:   m.EquippedSkinID,
+			FormationSigilID: m.FormationSigilID,
+			EmotePackID:      m.EquippedEmotePackID,
+			AdFreeOwned:      m.AdFreeOwned,
+			IsAI:             m.IsAI,
 		})
 	}
 	reqPayload := map[string]any{
@@ -1068,6 +1168,8 @@ func (s *Server) createBattleOnServer(rm *CoopRoom) (string, string, []battleTic
 		"durationMinutes":   rm.DurationMinutes,
 		"formationId":       rm.FormationID,
 		"weeklyAffixId":     rm.WeeklyAffixID,
+		"vowMask":           rm.VowMask,
+		"challengeCardId":   rm.ChallengeCardID,
 		"affixes":           rm.Affixes,
 		"sharedVisualTheme": rm.SharedVisualTheme,
 		"sharedVisualOwner": rm.SharedVisualOwner,
@@ -1169,6 +1271,12 @@ func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request
 		BattleID          string `json:"battleId"`
 		RoomCode          string `json:"roomCode"`
 		RegionID          string `json:"regionId"`
+		WeeklyAffixID     string `json:"weeklyAffixId"`
+		FormationID       string `json:"formationId"`
+		VowMask           int    `json:"vowMask"`
+		VowCount          int    `json:"vowCount"`
+		ChallengeCardID   string `json:"challengeCardId"`
+		TotalHeroTurns    int    `json:"totalHeroTurns"`
 		Result            string `json:"result"`
 		WavesCleared      int    `json:"wavesCleared"`
 		EndlessMode       bool   `json:"endlessMode"`
@@ -1205,6 +1313,15 @@ func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request
 		rm.Status = "finished"
 	}
 
+	isWin := payload.Result == "victory" || payload.Result == "extracted"
+	beatCardRecord := false
+	if isWin && payload.ChallengeCardID != "" {
+		if card, ok := s.challengeCards[payload.ChallengeCardID]; ok && payload.TotalHeroTurns > 0 && (card.BestTurns == 0 || payload.TotalHeroTurns < card.BestTurns) {
+			card.BeatCount++
+			beatCardRecord = true
+		}
+	}
+
 	updatedPlayers := make([]string, 0, len(payload.Players))
 	for _, p := range payload.Players {
 		acc, ok := s.players[p.PlayerID]
@@ -1213,11 +1330,14 @@ func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request
 		}
 		acc.Save.SpiritShards += payload.SpiritShards
 		acc.Save.CosmeticCoins += payload.CosmeticCoins
-		acc.Save.PassXP += payload.PassXP
+		// Pour PassXP into the player's currently selected never-expiring bookshelf volume
+		activeVol := findVolumeProgressLocked(&acc.Save, acc.Save.ActivePassID)
+		activeVol.XP += payload.PassXP
+		syncLegacyPassFieldsLocked(&acc.Save)
 		acc.Save.BattlesCompleted++
 
 		// Auto-unlock fair achievements
-		if payload.Result == "victory" || payload.Result == "extracted" {
+		if isWin {
 			unlockAchievement(&acc.Save, "first_coop_win")
 		}
 		if payload.SharedVisualTheme != "" {
@@ -1232,16 +1352,41 @@ func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request
 		if payload.NoDownClear {
 			unlockAchievement(&acc.Save, "no_down_clear")
 		}
+		if isWin && payload.VowCount > 0 {
+			unlockAchievement(&acc.Save, "vow_challenger_clear")
+		}
+		if beatCardRecord {
+			unlockAchievement(&acc.Save, "vow_record_breaker")
+		}
 
 		acc.Save.Version++
 		acc.Save.UpdatedAtUnix = time.Now().Unix()
 		updatedPlayers = append(updatedPlayers, acc.PlayerID)
+	}
+	if isWin && len(updatedPlayers) > 0 {
+		turns := payload.TotalHeroTurns
+		if turns <= 0 {
+			turns = 1
+		}
+		s.battleRecords[payload.BattleID] = BattleWinRecord{
+			BattleID:        payload.BattleID,
+			RegionID:        payload.RegionID,
+			FormationID:     payload.FormationID,
+			WeeklyAffixID:   payload.WeeklyAffixID,
+			VowMask:         payload.VowMask,
+			VowCount:        payload.VowCount,
+			TotalHeroTurns:  turns,
+			PartySize:       len(payload.Players),
+			WinnerPlayerIDs: append([]string(nil), updatedPlayers...),
+			CompletedAtUnix: time.Now().Unix(),
+		}
 	}
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":         "settled",
 		"battleId":       payload.BattleID,
 		"updatedPlayers": updatedPlayers,
+		"beatCardRecord": beatCardRecord,
 	})
 }
 
@@ -1276,6 +1421,7 @@ func memberFromAccount(acc *PlayerAccount, spiritID string, ready bool) RoomMemb
 		spiritID = "char_001"
 	}
 	spProg := spiritProgressOf(acc.Save, spiritID)
+	skinID, roomThemeID, sigilID, emoteID := resolveEffectiveVisuals(acc.Save, time.Now().Unix())
 	return RoomMember{
 		PlayerID:            acc.PlayerID,
 		Nickname:            acc.Nickname,
@@ -1284,9 +1430,11 @@ func memberFromAccount(acc *PlayerAccount, spiritID string, ready bool) RoomMemb
 		OpeningSkillID:      spProg.OpeningSkillID,
 		Passive1ID:          spProg.Passive1ID,
 		Passive2ID:          spProg.Passive2ID,
-		EquippedSkinID:      acc.Save.EquippedSkinID,
-		EquippedRoomThemeID: acc.Save.EquippedRoomThemeID,
-		EquippedEmotePackID: acc.Save.EquippedEmotePackID,
+		EquippedSkinID:      skinID,
+		EquippedRoomThemeID: roomThemeID,
+		EquippedEmotePackID: emoteID,
+		FormationSigilID:    sigilID,
+		AdFreeOwned:         acc.Save.AdFreeOwned,
 		Ready:               ready,
 	}
 }
@@ -1329,16 +1477,23 @@ func defaultCloudSave() CloudSave {
 			Passive2ID:     s.DefaultPassive2,
 		})
 	}
-	return CloudSave{
+	save := CloudSave{
 		Version:              1,
 		UpdatedAtUnix:        time.Now().Unix(),
 		SpiritShards:         120,
 		CosmeticCoins:        300, // Starter welcome coins so players can experience pure-cosmetic shop immediately
+		ActivePassID:         "pass_spring_journey",
+		PassVolumes:          make([]PassVolumeProgress, 0, len(PassBookshelfCatalog)),
 		EquippedSpiritID:     "char_001",
 		OwnedCosmetics:       make([]string, 0),
+		UsedFreeTrials:       make([]string, 0),
+		ActiveTrials:         make([]CosmeticTrial, 0),
+		WeeklyKey:            CurrentWeekKey(time.Now()),
 		UnlockedAchievements: make([]string, 0),
 		Spirits:              spirits,
 	}
+	ensurePassBookshelfLocked(&save)
+	return save
 }
 
 func cloneSave(in CloudSave) CloudSave {
@@ -1347,6 +1502,16 @@ func cloneSave(in CloudSave) CloudSave {
 	if out.OwnedCosmetics == nil {
 		out.OwnedCosmetics = make([]string, 0)
 	}
+	out.UsedFreeTrials = append([]string{}, in.UsedFreeTrials...)
+	if out.UsedFreeTrials == nil {
+		out.UsedFreeTrials = make([]string, 0)
+	}
+	out.ActiveTrials = append([]CosmeticTrial{}, in.ActiveTrials...)
+	if out.ActiveTrials == nil {
+		out.ActiveTrials = make([]CosmeticTrial, 0)
+	}
+	out.PassVolumes = append([]PassVolumeProgress{}, in.PassVolumes...)
+	ensurePassBookshelfLocked(&out)
 	out.UnlockedAchievements = append([]string{}, in.UnlockedAchievements...)
 	if out.UnlockedAchievements == nil {
 		out.UnlockedAchievements = make([]string, 0)
@@ -1379,6 +1544,10 @@ func cloneRoom(in *CoopRoom) CoopRoom {
 	out.Members = append([]RoomMember{}, in.Members...)
 	if out.Members == nil {
 		out.Members = make([]RoomMember, 0)
+	}
+	out.Celebrations = append([]RoomCelebration{}, in.Celebrations...)
+	if out.Celebrations == nil {
+		out.Celebrations = make([]RoomCelebration, 0)
 	}
 	out.tickets = nil
 	return out
