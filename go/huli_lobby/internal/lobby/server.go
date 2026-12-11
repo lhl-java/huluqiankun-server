@@ -11,21 +11,30 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	MaxPlayersPerRoom      = 5
-	DefaultMatchTargetSize = 4
+	MaxPlayersPerRoom         = 5
+	DefaultMatchTargetSize    = 4
+	MaxSettledInMemory        = 8192
+	MaxBattleRecordsInMemory  = 4096
+	MaxRoomsInMemory          = 512
+	MaxMatchTicketsInMemory   = 2048
 )
 
 type ServerConfig struct {
-	BattleServerURL string
-	BattleWsBaseURL string
-	SharedSecret    string
-	DataFile        string
+	BattleServerURL       string
+	BattleWsBaseURL       string
+	SharedSecret          string
+	DataFile              string
+	ProductionMode        bool
+	RequirePaymentReceipt bool
+	RequireAuthTicket     bool
+	DisallowQueryToken    bool
 }
 
 type SpiritProgress struct {
@@ -70,11 +79,16 @@ type CloudSave struct {
 	OwnedCosmetics           []string             `json:"ownedCosmetics"`
 	UsedFreeTrials           []string             `json:"usedFreeTrials"`
 	ActiveTrials             []CosmeticTrial      `json:"activeTrials"`
-	WeeklyKey                int                  `json:"weeklyKey"`
-	WeeklyAdClaims           int                  `json:"weeklyAdClaims"`
-	WeeklyTrialAdClaims      int                  `json:"weeklyTrialAdClaims"`
-	WeeklyCelebrationCoins   int                  `json:"weeklyCelebrationCoins"`
-	UnlockedAchievements     []string             `json:"unlockedAchievements"`
+	WeeklyKey                 int                  `json:"weeklyKey"`
+	WeeklyAdClaims            int                  `json:"weeklyAdClaims"`
+	WeeklyTrialAdClaims       int                  `json:"weeklyTrialAdClaims"`
+	WeeklyPrivilegeTrialsUsed int                  `json:"weeklyPrivilegeTrialsUsed"`
+	WeeklyCelebrationCoins    int                  `json:"weeklyCelebrationCoins"`
+	SpectateChatDisabled      bool                 `json:"spectateChatDisabled"`
+	LightPrivilegeExpiresAt   int64                `json:"lightPrivilegeExpiresAt"`
+	PuzzlesCleared            int                  `json:"puzzlesCleared"`
+	PuzzleHonorTitle          string               `json:"puzzleHonorTitle"`
+	UnlockedAchievements      []string             `json:"unlockedAchievements"`
 	Spirits                  []SpiritProgress     `json:"spirits"`
 	BattlesCompleted         int                  `json:"battlesCompleted"`
 }
@@ -117,6 +131,7 @@ type CoopRoom struct {
 	WeeklyAffixName   string            `json:"weeklyAffixName"`
 	VowMask           int               `json:"vowMask"`
 	ChallengeCardID   string            `json:"challengeCardId"`
+	AllowSpectateChat bool              `json:"allowSpectateChat"`
 	Affixes           []string          `json:"affixes"`
 	Status            string            `json:"status"` // waiting, in_battle, finished
 	BattleID          string            `json:"battleId"`
@@ -129,24 +144,42 @@ type CoopRoom struct {
 }
 
 type Server struct {
-	cfg            ServerConfig
-	mu             sync.RWMutex
-	players        map[string]*PlayerAccount
-	tokens         map[string]string // token -> playerID
-	rooms          map[string]*CoopRoom
-	settled        map[string]bool
-	matchTickets   map[string]*MatchTicket
-	matchOrder     []string
-	battleRecords  map[string]BattleWinRecord
-	challengeCards map[string]*ChallengeCard
-	challengeOrder []string
-	giftLogs       map[string]*GiftRecord
-	httpCli        *http.Client
+	cfg               ServerConfig
+	mu                sync.RWMutex
+	players           map[string]*PlayerAccount
+	tokens            map[string]string // token -> playerID
+	rooms             map[string]*CoopRoom
+	settled           map[string]bool
+	settledOrder      []string
+	matchTickets      map[string]*MatchTicket
+	matchOrder        []string
+	battleRecords     map[string]BattleWinRecord
+	battleRecordOrder []string
+	challengeCards    map[string]*ChallengeCard
+	challengeOrder    []string
+	giftLogs          map[string]*GiftRecord
+	creditedOrders    map[string]bool
+	puzzles           map[string]*TacticalPuzzle
+	puzzleOrder       []string
+	puzzleClears      map[string]map[string]*PuzzleClearRecord
+	httpCli           *http.Client
+	saveCh            chan []byte
+	flushCh           chan chan struct{}
+	stopSaveCh        chan struct{}
+	saveDone          chan struct{}
 }
 
 func NewServer(cfg ServerConfig) (*Server, error) {
 	if err := ValidateFairCatalog(FairShopCatalog); err != nil {
 		return nil, err
+	}
+	if cfg.ProductionMode {
+		cfg.RequirePaymentReceipt = true
+		cfg.RequireAuthTicket = true
+		cfg.DisallowQueryToken = true
+		if strings.TrimSpace(cfg.SharedSecret) == "" || cfg.SharedSecret == "huli-dev-shared-secret" {
+			return nil, fmt.Errorf("production mode requires a non-default SharedSecret")
+		}
 	}
 	if cfg.SharedSecret == "" {
 		cfg.SharedSecret = "huli-dev-shared-secret"
@@ -160,20 +193,34 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		cfg.BattleWsBaseURL = wsBase
 	}
 	s := &Server{
-		cfg:            cfg,
-		players:        make(map[string]*PlayerAccount),
-		tokens:         make(map[string]string),
-		rooms:          make(map[string]*CoopRoom),
-		settled:        make(map[string]bool),
-		matchTickets:   make(map[string]*MatchTicket),
-		matchOrder:     make([]string, 0),
-		battleRecords:  make(map[string]BattleWinRecord),
-		challengeCards: make(map[string]*ChallengeCard),
-		challengeOrder: make([]string, 0),
-		giftLogs:       make(map[string]*GiftRecord),
-		httpCli:        &http.Client{Timeout: 6 * time.Second},
+		cfg:               cfg,
+		players:           make(map[string]*PlayerAccount),
+		tokens:            make(map[string]string),
+		rooms:             make(map[string]*CoopRoom),
+		settled:           make(map[string]bool),
+		settledOrder:      make([]string, 0),
+		matchTickets:      make(map[string]*MatchTicket),
+		matchOrder:        make([]string, 0),
+		battleRecords:     make(map[string]BattleWinRecord),
+		battleRecordOrder: make([]string, 0),
+		challengeCards:    make(map[string]*ChallengeCard),
+		challengeOrder:    make([]string, 0),
+		giftLogs:          make(map[string]*GiftRecord),
+		creditedOrders:    make(map[string]bool),
+		puzzles:           make(map[string]*TacticalPuzzle),
+		puzzleOrder:       make([]string, 0),
+		puzzleClears:      make(map[string]map[string]*PuzzleClearRecord),
+		httpCli:           &http.Client{Timeout: 6 * time.Second},
 	}
+	s.seedOfficialPuzzlesLocked()
 	s.loadFromDisk()
+	if cfg.DataFile != "" {
+		s.saveCh = make(chan []byte, 1)
+		s.flushCh = make(chan chan struct{})
+		s.stopSaveCh = make(chan struct{})
+		s.saveDone = make(chan struct{})
+		go s.persistenceLoop()
+	}
 	return s, nil
 }
 
@@ -214,6 +261,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/match/fill-ai", s.handleMatchFillAI)
 	mux.HandleFunc("/api/challenges", s.handleChallengesRoot)
 	mux.HandleFunc("/api/challenges/", s.handleChallengeAction)
+	mux.HandleFunc("/api/puzzles", s.handlePuzzlesRoot)
+	mux.HandleFunc("/api/puzzles/", s.handlePuzzleAction)
+	mux.HandleFunc("/api/profile/spectate-pref", s.handleSpectatePref)
+	mux.HandleFunc("/api/spectate/live", s.handleSpectateLive)
+	mux.HandleFunc("/api/privilege/plans", s.handlePrivilegePlans)
+	mux.HandleFunc("/api/privilege/buy", s.handlePrivilegeBuy)
 	mux.HandleFunc("/internal/settlement", s.handleSettlementCallback)
 	mux.HandleFunc("/internal/gift-revoke", s.handleInternalGiftRevoke)
 	return corsMiddleware(mux)
@@ -227,6 +280,9 @@ func corsMiddleware(next http.Handler) http.Handler {
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
+		}
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -281,6 +337,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.Platform) == "" {
 		req.Platform = "guest"
+	}
+	if s.cfg.RequireAuthTicket {
+		if !VerifyAuthTicket(s.cfg.SharedSecret, req.PlayerID, req.Platform, req.AuthTicket, time.Now().Unix()) {
+			writeErr(w, http.StatusUnauthorized, "valid signed authTicket required")
+			return
+		}
 	}
 
 	s.mu.Lock()
@@ -471,6 +533,10 @@ func (s *Server) handleSpiritUpgrade(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	for i := range acc.Save.Spirits {
 		if acc.Save.Spirits[i].SpiritID == req.SpiritID {
+			if acc.Save.Spirits[i].Level >= MaxSpiritLevel {
+				writeErr(w, http.StatusBadRequest, fmt.Sprintf("spirit already at max level (%d)", MaxSpiritLevel))
+				return
+			}
 			cost := 40 + acc.Save.Spirits[i].Level*15
 			if acc.Save.SpiritShards < cost {
 				writeErr(w, http.StatusBadRequest, fmt.Sprintf("not enough spiritShards (need %d, have %d)", cost, acc.Save.SpiritShards))
@@ -509,6 +575,7 @@ func (s *Server) handleShopCatalog(w http.ResponseWriter, r *http.Request) {
 		"blessingTemplates": BlessingTemplates,
 		"passTiers":         NeverExpirePassTiers,
 		"bookshelf":         PassBookshelfCatalog,
+		"privilegePlans":    LightPrivilegeCatalog,
 		"bundles":           buildBundleQuotes(owned),
 		"festivalBoxes":     buildFestivalBoxes(time.Now().Unix()),
 	})
@@ -985,13 +1052,14 @@ func (s *Server) handleRoomsRoot(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			RegionID        string   `json:"regionId"`
-			DurationMinutes int      `json:"durationMinutes"`
-			FormationID     string   `json:"formationId"`
-			VowMask         int      `json:"vowMask"`
-			ChallengeCardID string   `json:"challengeCardId"`
-			Affixes         []string `json:"affixes"`
-			SpiritID        string   `json:"spiritId"`
+			RegionID          string   `json:"regionId"`
+			DurationMinutes   int      `json:"durationMinutes"`
+			FormationID       string   `json:"formationId"`
+			VowMask           int      `json:"vowMask"`
+			ChallengeCardID   string   `json:"challengeCardId"`
+			AllowSpectateChat *bool    `json:"allowSpectateChat,omitempty"`
+			Affixes           []string `json:"affixes"`
+			SpiritID          string   `json:"spiritId"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -1022,17 +1090,22 @@ func (s *Server) handleRoomsRoot(w http.ResponseWriter, r *http.Request) {
 		}
 		weekly := CurrentWeeklyWuXing(time.Now())
 		formation := FindFormationMeta(req.FormationID)
+		allowSpecChat := !acc.Save.SpectateChatDisabled
+		if req.AllowSpectateChat != nil {
+			allowSpecChat = *req.AllowSpectateChat
+		}
 		rm := &CoopRoom{
-			RoomCode:        code,
-			HostPlayerID:    acc.PlayerID,
-			RegionID:        req.RegionID,
-			DurationMinutes: req.DurationMinutes,
-			FormationID:     formation.ID,
-			WeeklyAffixID:   weekly.ID,
-			WeeklyAffixName: weekly.Name,
-			VowMask:         req.VowMask,
-			ChallengeCardID: req.ChallengeCardID,
-			Affixes:         affixes,
+			RoomCode:          code,
+			HostPlayerID:      acc.PlayerID,
+			RegionID:          req.RegionID,
+			DurationMinutes:   req.DurationMinutes,
+			FormationID:       formation.ID,
+			WeeklyAffixID:     weekly.ID,
+			WeeklyAffixName:   weekly.Name,
+			VowMask:           req.VowMask,
+			ChallengeCardID:   req.ChallengeCardID,
+			AllowSpectateChat: allowSpecChat,
+			Affixes:           affixes,
 			Status:          "waiting",
 			Members:         []RoomMember{memberFromAccount(acc, spiritID, true)},
 			Celebrations:    make([]RoomCelebration, 0),
@@ -1168,6 +1241,9 @@ func (s *Server) handleRoomAction(w http.ResponseWriter, r *http.Request) {
 	case "reconnect-ticket":
 		s.handleReconnectTicket(w, acc, code)
 
+	case "spectate":
+		s.handleRoomSpectate(w, acc, code)
+
 	default:
 		writeErr(w, http.StatusNotFound, "unknown room action")
 	}
@@ -1278,6 +1354,7 @@ func (s *Server) createBattleOnServer(rm *CoopRoom) (string, string, []battleTic
 		"weeklyAffixId":     rm.WeeklyAffixID,
 		"vowMask":           rm.VowMask,
 		"challengeCardId":   rm.ChallengeCardID,
+		"allowSpectateChat": rm.AllowSpectateChat,
 		"affixes":           rm.Affixes,
 		"sharedVisualTheme": rm.SharedVisualTheme,
 		"sharedVisualOwner": rm.SharedVisualOwner,
@@ -1381,10 +1458,13 @@ func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request
 		RegionID          string `json:"regionId"`
 		WeeklyAffixID     string `json:"weeklyAffixId"`
 		FormationID       string `json:"formationId"`
-		VowMask           int    `json:"vowMask"`
-		VowCount          int    `json:"vowCount"`
-		ChallengeCardID   string `json:"challengeCardId"`
-		TotalHeroTurns    int    `json:"totalHeroTurns"`
+		VowMask            int    `json:"vowMask"`
+		VowCount           int    `json:"vowCount"`
+		ChallengeCardID    string `json:"challengeCardId"`
+		PuzzleID           string `json:"puzzleId"`
+		PuzzleSpecRevision int    `json:"puzzleSpecRevision"`
+		PuzzleIsVerify     bool   `json:"puzzleIsVerify"`
+		TotalHeroTurns     int    `json:"totalHeroTurns"`
 		Result            string `json:"result"`
 		WavesCleared      int    `json:"wavesCleared"`
 		EndlessMode       bool   `json:"endlessMode"`
@@ -1416,12 +1496,30 @@ func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.settled[payload.BattleID] = true
+	s.settledOrder = append(s.settledOrder, payload.BattleID)
 
 	if rm, ok := s.rooms[payload.RoomCode]; ok {
 		rm.Status = "finished"
 	}
+	s.pruneRuntimeStateLocked()
 
 	isWin := payload.Result == "victory" || payload.Result == "extracted"
+	// Tactical Puzzle Workshop settlement: strictly 0 shards, 0 coins, 0 XP; auto-publishes verified author drafts!
+	if payload.PuzzleID != "" {
+		pids := make([]string, 0, len(payload.Players))
+		for _, p := range payload.Players {
+			pids = append(pids, p.PlayerID)
+		}
+		publishedNow := s.applyPuzzleSettlementLocked(payload.PuzzleID, payload.PuzzleSpecRevision, payload.PuzzleIsVerify, isWin, payload.TotalHeroTurns, pids)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":          "puzzle_settled",
+			"battleId":        payload.BattleID,
+			"puzzleId":        payload.PuzzleID,
+			"puzzlePublished": publishedNow,
+			"zeroRewards":     true,
+		})
+		return
+	}
 	beatCardRecord := false
 	if isWin && payload.ChallengeCardID != "" {
 		if card, ok := s.challengeCards[payload.ChallengeCardID]; ok && payload.TotalHeroTurns > 0 && (card.BestTurns == 0 || payload.TotalHeroTurns < card.BestTurns) {
@@ -1509,6 +1607,8 @@ func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request
 			WinnerPlayerIDs: append([]string(nil), updatedPlayers...),
 			CompletedAtUnix: time.Now().Unix(),
 		}
+		s.battleRecordOrder = append(s.battleRecordOrder, payload.BattleID)
+		s.pruneRuntimeStateLocked()
 	}
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1707,8 +1807,14 @@ func cloneRoom(in *CoopRoom) CoopRoom {
 func (s *Server) authPlayer(r *http.Request) *PlayerAccount {
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	tok := strings.TrimPrefix(auth, "Bearer ")
-	if tok == "" {
+	if tok == auth {
+		tok = ""
+	}
+	if tok == "" && !s.cfg.DisallowQueryToken {
 		tok = r.URL.Query().Get("token")
+	}
+	if tok == "" {
+		return nil
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1717,6 +1823,45 @@ func (s *Server) authPlayer(r *http.Request) *PlayerAccount {
 		return nil
 	}
 	return s.players[pid]
+}
+
+// pruneRuntimeStateLocked enforces bounded memory on ephemeral runtime maps during long soak runs.
+func (s *Server) pruneRuntimeStateLocked() {
+	for len(s.settledOrder) > MaxSettledInMemory {
+		oldest := s.settledOrder[0]
+		s.settledOrder = s.settledOrder[1:]
+		delete(s.settled, oldest)
+	}
+	for len(s.battleRecordOrder) > MaxBattleRecordsInMemory {
+		oldest := s.battleRecordOrder[0]
+		s.battleRecordOrder = s.battleRecordOrder[1:]
+		delete(s.battleRecords, oldest)
+	}
+	if len(s.rooms) > MaxRoomsInMemory {
+		for code, rm := range s.rooms {
+			if rm.Status == "finished" {
+				delete(s.rooms, code)
+				if len(s.rooms) <= MaxRoomsInMemory {
+					break
+				}
+			}
+		}
+	}
+	if len(s.matchTickets) > MaxMatchTicketsInMemory {
+		kept := s.matchOrder[:0]
+		for _, tid := range s.matchOrder {
+			t, ok := s.matchTickets[tid]
+			if !ok {
+				continue
+			}
+			if t.Status != "waiting" && len(s.matchTickets) > MaxMatchTicketsInMemory {
+				delete(s.matchTickets, tid)
+				continue
+			}
+			kept = append(kept, tid)
+		}
+		s.matchOrder = kept
+	}
 }
 
 func (s *Server) nextRoomCodeLocked() string {
@@ -1739,15 +1884,91 @@ func (s *Server) loadFromDisk() {
 		return
 	}
 	var dump struct {
-		Players map[string]*PlayerAccount `json:"players"`
+		Players        map[string]*PlayerAccount `json:"players"`
+		GiftLogs       map[string]*GiftRecord    `json:"giftLogs"`
+		CreditedOrders map[string]bool           `json:"creditedOrders"`
 	}
-	if json.Unmarshal(raw, &dump) == nil && dump.Players != nil {
-		s.players = dump.Players
-		for _, p := range s.players {
-			if p.Token != "" {
-				s.tokens[p.Token] = p.PlayerID
+	if json.Unmarshal(raw, &dump) == nil {
+		if dump.Players != nil {
+			s.players = dump.Players
+			for _, p := range s.players {
+				if p.Token != "" {
+					s.tokens[p.Token] = p.PlayerID
+				}
 			}
 		}
+		if dump.GiftLogs != nil {
+			s.giftLogs = dump.GiftLogs
+		}
+		if dump.CreditedOrders != nil {
+			s.creditedOrders = dump.CreditedOrders
+		}
+	}
+}
+
+func (s *Server) persistenceLoop() {
+	defer close(s.saveDone)
+	var latest []byte
+	drainLatest := func() {
+		for {
+			select {
+			case newer := <-s.saveCh:
+				latest = newer
+			default:
+				return
+			}
+		}
+	}
+	flush := func() {
+		drainLatest()
+		if len(latest) == 0 {
+			return
+		}
+		tmp := s.cfg.DataFile + ".tmp"
+		if err := os.WriteFile(tmp, latest, 0600); err == nil {
+			_ = os.Rename(tmp, s.cfg.DataFile)
+		}
+		latest = nil
+	}
+	for {
+		select {
+		case data := <-s.saveCh:
+			latest = data
+			flush()
+		case ack := <-s.flushCh:
+			flush()
+			close(ack)
+		case <-s.stopSaveCh:
+			flush()
+			return
+		}
+	}
+}
+
+// FlushPersistence waits until all queued snapshots have been atomically written to disk.
+func (s *Server) FlushPersistence() {
+	if s.flushCh == nil {
+		return
+	}
+	ack := make(chan struct{})
+	select {
+	case s.flushCh <- ack:
+		<-ack
+	case <-s.saveDone:
+	}
+}
+
+// Close flushes and stops the background persistence worker cleanly.
+func (s *Server) Close() {
+	if s.stopSaveCh == nil {
+		return
+	}
+	select {
+	case <-s.saveDone:
+		return
+	default:
+		close(s.stopSaveCh)
+		<-s.saveDone
 	}
 }
 
@@ -1755,9 +1976,34 @@ func (s *Server) saveToDiskLocked() {
 	if s.cfg.DataFile == "" {
 		return
 	}
-	dump := map[string]any{"players": s.players}
-	if b, err := json.MarshalIndent(dump, "", "  "); err == nil {
-		_ = os.WriteFile(s.cfg.DataFile, b, 0600)
+	dump := map[string]any{
+		"players":        s.players,
+		"giftLogs":       s.giftLogs,
+		"creditedOrders": s.creditedOrders,
+	}
+	b, err := json.Marshal(dump)
+	if err != nil {
+		return
+	}
+	if s.saveCh == nil {
+		tmp := s.cfg.DataFile + ".tmp"
+		if err := os.WriteFile(tmp, b, 0600); err == nil {
+			_ = os.Rename(tmp, s.cfg.DataFile)
+		}
+		return
+	}
+	// Coalesce: keep only the newest serialized state in the non-blocking channel.
+	select {
+	case s.saveCh <- b:
+	default:
+		select {
+		case <-s.saveCh:
+		default:
+		}
+		select {
+		case s.saveCh <- b:
+		default:
+		}
 	}
 }
 
@@ -1791,4 +2037,30 @@ func SignPayload(secret string, payload []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(payload)
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// SignTopupReceipt creates an HMAC-SHA256 signature binding a verified platform
+// payment order to (playerID, packID, orderID) for production /api/shop/topup gating.
+func SignTopupReceipt(secret, playerID, packID, orderID string) string {
+	return SignPayload(secret, []byte(playerID+"|"+packID+"|"+orderID))
+}
+
+// SignAuthTicket signs a short-lived platform login ticket "<expUnix>.<hmacHex>" for production login verification.
+func SignAuthTicket(secret, playerID, platform string, expUnix int64) string {
+	payload := fmt.Sprintf("%s|%s|%d", playerID, platform, expUnix)
+	return fmt.Sprintf("%d.%s", expUnix, SignPayload(secret, []byte(payload)))
+}
+
+// VerifyAuthTicket validates a platform login ticket's expiry and HMAC signature in constant time.
+func VerifyAuthTicket(secret, playerID, platform, ticket string, nowUnix int64) bool {
+	parts := strings.Split(strings.TrimSpace(ticket), ".")
+	if len(parts) != 2 {
+		return false
+	}
+	expUnix, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || expUnix < nowUnix {
+		return false
+	}
+	expected := SignPayload(secret, []byte(fmt.Sprintf("%s|%s|%d", playerID, platform, expUnix)))
+	return hmac.Equal([]byte(expected), []byte(parts[1]))
 }

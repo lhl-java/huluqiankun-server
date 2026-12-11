@@ -3,9 +3,13 @@ package lobby
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestValidateFairCatalogRejectsP2WAndGacha(t *testing.T) {
@@ -740,4 +744,422 @@ func doJSON(t *testing.T, method, url, token string, body any) (int, map[string]
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	return resp.StatusCode, out
+}
+
+func TestProductionTopupReceiptVerificationAndOrderIdempotency(t *testing.T) {
+	srv, err := NewServer(ServerConfig{
+		BattleServerURL:       "http://127.0.0.1:19999",
+		SharedSecret:          "prod-payment-secret",
+		RequirePaymentReceipt: true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	st, login := doJSON(t, http.MethodPost, ts.URL+"/api/auth/login", "", map[string]any{
+		"playerId": "payer_1", "nickname": "充值验证道友", "platform": "steam",
+	})
+	if st != http.StatusOK {
+		t.Fatalf("login failed: %d %v", st, login)
+	}
+	tok := login["token"].(string)
+
+	// 1. Unsigned direct top-up MUST be rejected with 403 in production receipt mode
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", tok, map[string]any{"packId": "topup_6"})
+	if st != http.StatusForbidden {
+		t.Fatalf("expected 403 for unsigned topup in RequirePaymentReceipt mode, got %d", st)
+	}
+
+	// 2. Forged signature MUST be rejected with 403
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", tok, map[string]any{
+		"packId": "topup_6", "orderId": "ord_001", "receiptSig": "deadbeef",
+	})
+	if st != http.StatusForbidden {
+		t.Fatalf("expected 403 for forged receiptSig, got %d", st)
+	}
+
+	// 3. Valid HMAC-signed receipt credits exactly 60 jades
+	sig := SignTopupReceipt("prod-payment-secret", "payer_1", "topup_6", "ord_001")
+	st, res1 := doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", tok, map[string]any{
+		"packId": "topup_6", "orderId": "ord_001", "receiptSig": sig,
+	})
+	if st != http.StatusOK || res1["credited"] != true || int(res1["spiritJades"].(float64)) != 60 {
+		t.Fatalf("valid signed topup failed: %d %v", st, res1)
+	}
+
+	// 4. Replaying the exact same orderId MUST be idempotent (duplicate=true, credited=false, jades stays 60!)
+	st, res2 := doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", tok, map[string]any{
+		"packId": "topup_6", "orderId": "ord_001", "receiptSig": sig,
+	})
+	if st != http.StatusOK || res2["credited"] != false || res2["duplicate"] != true || int(res2["spiritJades"].(float64)) != 60 {
+		t.Fatalf("duplicate orderId replay must not double-credit: %d %v", st, res2)
+	}
+}
+
+func TestV6PuzzlesSpectateDualLockAndLightPrivilege(t *testing.T) {
+	// Mock battle server handling /internal/rooms and /internal/rooms/{id}/ticket (spectator role)
+	var sawSpectatorRole bool
+	var sawAllowSpecChat bool
+	mockBattle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/internal/rooms" {
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if v, ok := req["allowSpectateChat"].(bool); ok {
+				sawAllowSpecChat = v
+			}
+			players, _ := req["players"].([]any)
+			tickets := make([]map[string]string, 0, len(players))
+			for _, p := range players {
+				pm := p.(map[string]any)
+				tickets = append(tickets, map[string]string{
+					"playerId": pm["playerId"].(string),
+					"ticket":   "mock_hero_tok",
+				})
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"battleId": "bat_v6_mock_" + randomHex(3),
+				"wsPath":   "/ws",
+				"tickets":  tickets,
+			})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/ticket") {
+			var req map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req["role"] == "spectator" {
+				sawSpectatorRole = true
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"battleId": "bat_v6_spec",
+				"playerId": req["playerId"],
+				"ticket":   "mock_spec_tok",
+				"wsPath":   "/ws",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mockBattle.Close()
+
+	srv, err := NewServer(ServerConfig{
+		BattleServerURL: mockBattle.URL,
+		BattleWsBaseURL: "ws://127.0.0.1:19290",
+		SharedSecret:    "v6_secret",
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	alice := doLogin(t, ts.URL, "v6_alice", "弈棋小满", "steam")
+	bob := doLogin(t, ts.URL, "v6_bob", "围观砚山", "wechat_minigame")
+
+	// 1. Tactical Puzzle Workshop: official puzzles listed, player draft stays DRAFT until author clears verify!
+	st, pList := doJSON(t, http.MethodGet, ts.URL+"/api/puzzles", alice.Token, nil)
+	if st != http.StatusOK || len(pList["puzzles"].([]any)) < 3 {
+		t.Fatalf("expected >=3 official puzzles, got st=%d body=%v", st, pList)
+	}
+	st, draft := doJSON(t, http.MethodPost, ts.URL+"/api/puzzles/draft", alice.Token, map[string]any{
+		"title": "三步斩墨沼",
+		"hint":  "先破盾再补刀",
+		"spec": map[string]any{
+			"maxHeroTurns": 3, "heroHpPercent": 80, "startingOrbs": 8,
+			"spiritId": "char_001", "formationId": "tianfu",
+			"enemyKind": "boss", "enemyCount": 1, "enemyHpPercent": 20, "enemyShield": 100,
+		},
+	})
+	if st != http.StatusCreated || draft["status"] != "DRAFT" {
+		t.Fatalf("draft create failed: st=%d body=%v", st, draft)
+	}
+	puzID := draft["puzzleId"].(string)
+
+	// Bob CANNOT start Alice's unpublished DRAFT!
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/puzzles/"+puzID+"/start", bob.Token, map[string]any{})
+	if st != http.StatusForbidden {
+		t.Fatalf("expected 403 for challenging unpublished draft, got %d", st)
+	}
+	// Alice starts author verify -> mock battle created -> simulate authoritative puzzle settlement callback!
+	st, verStart := doJSON(t, http.MethodPost, ts.URL+"/api/puzzles/"+puzID+"/start", alice.Token, map[string]any{"isAuthorVerify": true})
+	if st != http.StatusOK || verStart["battleId"] == "" {
+		t.Fatalf("author verify start failed: st=%d body=%v", st, verStart)
+	}
+	settleBody, _ := json.Marshal(map[string]any{
+		"battleId": verStart["battleId"], "roomCode": "PUZ_" + puzID,
+		"puzzleId": puzID, "puzzleSpecRevision": 1, "puzzleIsVerify": true,
+		"totalHeroTurns": 2, "result": "victory", "visualCombatBonus": 0,
+		"spiritShards": 0, "cosmeticCoins": 0, "passXp": 0,
+		"players": []map[string]string{{"playerId": "v6_alice"}},
+	})
+	sReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/internal/settlement", bytes.NewReader(settleBody))
+	sReq.Header.Set("X-Huli-Secret", "v6_secret")
+	sResp, _ := http.DefaultClient.Do(sReq)
+	_ = sResp.Body.Close()
+
+	// Now puzzle is PUBLISHED! Editing it would reset to DRAFT, but first Bob challenges, clears, and likes it!
+	st, pubPuz := doJSON(t, http.MethodGet, ts.URL+"/api/puzzles/"+puzID, bob.Token, nil)
+	if st != http.StatusOK || pubPuz["status"] != "PUBLISHED" || int(pubPuz["bestTurns"].(float64)) != 2 {
+		t.Fatalf("expected PUBLISHED puzzle after verify win, got st=%d body=%v", st, pubPuz)
+	}
+	// Bob cannot like BEFORE clearing
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/puzzles/"+puzID+"/like", bob.Token, nil)
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 for liking before clearing, got %d", st)
+	}
+	// Alice cannot self-like
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/puzzles/"+puzID+"/like", alice.Token, nil)
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 for self-like, got %d", st)
+	}
+	// Bob clears in 1 turn (beats bestTurns!) -> can like!
+	st, bobStart := doJSON(t, http.MethodPost, ts.URL+"/api/puzzles/"+puzID+"/start", bob.Token, map[string]any{})
+	if st != http.StatusOK {
+		t.Fatalf("bob puzzle start failed: %d", st)
+	}
+	bobSettle, _ := json.Marshal(map[string]any{
+		"battleId": bobStart["battleId"], "roomCode": "PUZ_" + puzID,
+		"puzzleId": puzID, "puzzleSpecRevision": 1, "puzzleIsVerify": false,
+		"totalHeroTurns": 1, "result": "victory", "visualCombatBonus": 0,
+		"players": []map[string]string{{"playerId": "v6_bob"}},
+	})
+	sReq2, _ := http.NewRequest(http.MethodPost, ts.URL+"/internal/settlement", bytes.NewReader(bobSettle))
+	sReq2.Header.Set("X-Huli-Secret", "v6_secret")
+	sResp2, _ := http.DefaultClient.Do(sReq2)
+	_ = sResp2.Body.Close()
+
+	st, likeRes := doJSON(t, http.MethodPost, ts.URL+"/api/puzzles/"+puzID+"/like", bob.Token, nil)
+	if st != http.StatusOK || int(likeRes["likeCount"].(float64)) != 1 {
+		t.Fatalf("bob puzzle like failed: st=%d body=%v", st, likeRes)
+	}
+	// Anti-bait-and-switch: editing published puzzle reverts to DRAFT with SpecRevision=2!
+	st, edited := doJSON(t, http.MethodPost, ts.URL+"/api/puzzles/draft", alice.Token, map[string]any{
+		"puzzleId": puzID, "title": "三步斩墨沼改", "spec": map[string]any{
+			"maxHeroTurns": 2, "heroHpPercent": 60, "startingOrbs": 6,
+			"spiritId": "char_001", "formationId": "tianfu",
+			"enemyKind": "boss", "enemyCount": 1, "enemyHpPercent": 30, "enemyShield": 200,
+		},
+	})
+	if st != http.StatusOK || edited["status"] != "DRAFT" || int(edited["specRevision"].(float64)) != 2 {
+		t.Fatalf("editing published puzzle must revert to DRAFT rev 2: st=%d body=%v", st, edited)
+	}
+
+	// 2. Dual-lock Spectate Pref + Live Spectate List + Spectator Ticket!
+	st, pref := doJSON(t, http.MethodPost, ts.URL+"/api/profile/spectate-pref", alice.Token, map[string]any{"allowSpectateChat": false})
+	if st != http.StatusOK || pref["allowSpectateChat"] != false {
+		t.Fatalf("spectate pref failed: st=%d body=%v", st, pref)
+	}
+	st, rm := doJSON(t, http.MethodPost, ts.URL+"/api/rooms", alice.Token, map[string]any{"regionId": "huliyun", "durationMinutes": 3})
+	if st != http.StatusCreated || rm["allowSpectateChat"] != false {
+		t.Fatalf("room should inherit host allowSpectateChat=false: st=%d body=%v", st, rm)
+	}
+	code := rm["roomCode"].(string)
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/start", alice.Token, map[string]any{})
+	if st != http.StatusOK || sawAllowSpecChat {
+		t.Fatalf("start battle should forward allowSpectateChat=false: st=%d saw=%v", st, sawAllowSpecChat)
+	}
+	st, live := doJSON(t, http.MethodGet, ts.URL+"/api/spectate/live", bob.Token, nil)
+	if st != http.StatusOK || len(live["battles"].([]any)) != 1 {
+		t.Fatalf("expected 1 live spectatable battle, got st=%d body=%v", st, live)
+	}
+	st, specTkt := doJSON(t, http.MethodPost, ts.URL+"/api/rooms/"+code+"/spectate", bob.Token, nil)
+	if st != http.StatusOK || !sawSpectatorRole || !strings.Contains(specTkt["battleWsUrl"].(string), "role=spectator") {
+		t.Fatalf("spectator ticket failed: st=%d sawRole=%v body=%v", st, sawSpectatorRole, specTkt)
+	}
+
+	// 3. Anti-Chore Light Privilege (30d/90d, Jades only, 0 daily checkin, 180d stack cap, +3 weekly free 1h trials & +1 preset slot!)
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/privilege/buy", alice.Token, map[string]any{"planId": "light_30d"})
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 buying light_30d with 0 jades, got %d", st)
+	}
+	_, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", alice.Token, map[string]any{"packId": "topup_30"})
+	_, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", alice.Token, map[string]any{"packId": "topup_78"})
+	_, _ = doJSON(t, http.MethodPost, ts.URL+"/api/shop/topup", alice.Token, map[string]any{"packId": "topup_78"})
+	st, priv := doJSON(t, http.MethodPost, ts.URL+"/api/privilege/buy", alice.Token, map[string]any{"planId": "light_30d"})
+	if st != http.StatusOK || priv["dailyCheckin"] != false || int(priv["combatBonus"].(float64)) != 0 || int(priv["paidJades"].(float64)) != 300 {
+		t.Fatalf("buy light_30d failed: st=%d body=%v", st, priv)
+	}
+	// Stack cap > 180 days rejected! (30 + 90 + 90 = 210 > 180)
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/privilege/buy", alice.Token, map[string]any{"planId": "light_90d"})
+	if st != http.StatusOK {
+		t.Fatalf("expected 30+90=120d stack to succeed, got %d", st)
+	}
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/privilege/buy", alice.Token, map[string]any{"planId": "light_90d"})
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 120+90=210d stack cap rejection (400), got %d", st)
+	}
+	// Weekly bonus 1h cosmetic trial renewal without ad! (1st free, 2nd uses Light Privilege weekly quota!)
+	st, tr1 := doJSON(t, http.MethodPost, ts.URL+"/api/cosmetics/trial", alice.Token, map[string]any{"itemId": "skin_caishen_xiaoman"})
+	if st != http.StatusOK || tr1["trialActive"] != true {
+		t.Fatalf("1st free trial failed: st=%d body=%v", st, tr1)
+	}
+	st, tr2 := doJSON(t, http.MethodPost, ts.URL+"/api/cosmetics/trial", alice.Token, map[string]any{"itemId": "skin_caishen_xiaoman"})
+	if st != http.StatusOK || tr2["privilegeTrial"] != true {
+		t.Fatalf("2nd trial should use Light Privilege weekly ad-free quota: st=%d body=%v", st, tr2)
+	}
+	// Bonus +1 loadout preset slot (slot 3 works while Light Privilege active without buying slot 3!)
+	st, pre3 := doJSON(t, http.MethodPost, ts.URL+"/api/loadout/presets/save", alice.Token, map[string]any{
+		"slotIndex": 3, "name": "轻享槽位", "spiritId": "char_001", "formationId": "tianfu",
+		"openingSkillId": "open_gourd_omen", "passive1Id": "pas_break_edge", "passive2Id": "pas_pursuit_vulnerable",
+	})
+	if st != http.StatusOK || pre3["saved"] != true {
+		t.Fatalf("expected Light Privilege bonus slot 3 to succeed: st=%d body=%v", st, pre3)
+	}
+}
+
+func TestLobbySpiritLevelCapMaxBodyAndLightPrivilegeValidation(t *testing.T) {
+	if err := ValidateLightPrivilegeCatalog([]LightPrivilegePlan{
+		{PlanID: "bad_p2w_priv", Days: 30, PriceJades: 300, CombatBonus: 5, DailyCheckin: false},
+	}); err == nil {
+		t.Fatal("expected ValidateLightPrivilegeCatalog to reject CombatBonus != 0")
+	}
+	if err := ValidateLightPrivilegeCatalog([]LightPrivilegePlan{
+		{PlanID: "bad_checkin_priv", Days: 30, PriceJades: 300, CombatBonus: 0, DailyCheckin: true},
+	}); err == nil {
+		t.Fatal("expected ValidateLightPrivilegeCatalog to reject DailyCheckin=true")
+	}
+
+	srv, err := NewServer(ServerConfig{SharedSecret: "cap_secret"})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	alice := doLogin(t, ts.URL, "cap_alice", "满级测试", "steam")
+	srv.mu.Lock()
+	acc := srv.players["cap_alice"]
+	acc.Save.SpiritShards = 5000
+	acc.Save.Spirits[0].Level = MaxSpiritLevel - 1
+	targetSpiritID := acc.Save.Spirits[0].SpiritID
+	srv.mu.Unlock()
+
+	// Upgrade 19 -> 20 succeeds
+	st, body := doJSON(t, http.MethodPost, ts.URL+"/api/spirits/upgrade", alice.Token, map[string]string{"spiritId": targetSpiritID})
+	if st != http.StatusOK {
+		t.Fatalf("expected upgrade to level %d to succeed, got st=%d body=%v", MaxSpiritLevel, st, body)
+	}
+	// Upgrade 20 -> 21 rejected without consuming shards
+	srv.mu.RLock()
+	shardsAfter20 := srv.players["cap_alice"].Save.SpiritShards
+	srv.mu.RUnlock()
+	st, _ = doJSON(t, http.MethodPost, ts.URL+"/api/spirits/upgrade", alice.Token, map[string]string{"spiritId": targetSpiritID})
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 when spirit is already at max level %d, got %d", MaxSpiritLevel, st)
+	}
+	srv.mu.RLock()
+	shardsAfterCap := srv.players["cap_alice"].Save.SpiritShards
+	srv.mu.RUnlock()
+	if shardsAfterCap != shardsAfter20 {
+		t.Fatalf("expected shards unchanged on capped rejection: want=%d got=%d", shardsAfter20, shardsAfterCap)
+	}
+
+	// Oversized request (> 1 MiB) rejected cleanly by MaxBytesReader
+	bigReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/auth/login", strings.NewReader(`{"playerId":"`+strings.Repeat("a", (1<<20)+64)+`"}`))
+	bigReq.Header.Set("Content-Type", "application/json")
+	bigResp, err := http.DefaultClient.Do(bigReq)
+	if err != nil {
+		t.Fatalf("oversized request error: %v", err)
+	}
+	_ = bigResp.Body.Close()
+	if bigResp.StatusCode < 400 {
+		t.Fatalf("expected >=400 rejection for >1 MiB body, got %d", bigResp.StatusCode)
+	}
+}
+
+func TestProductionSecurityGuardsAsyncPersistenceAndMemoryPruning(t *testing.T) {
+	// 1. ProductionMode MUST reject default secret
+	if _, err := NewServer(ServerConfig{ProductionMode: true}); err == nil {
+		t.Fatal("expected ProductionMode with default secret to fail")
+	}
+
+	dataFile := filepath.Join(t.TempDir(), "lobby_state.json")
+	const prodSecret = "super-strong-prod-secret-999"
+	srv, err := NewServer(ServerConfig{
+		ProductionMode: true,
+		SharedSecret:   prodSecret,
+		DataFile:       dataFile,
+	})
+	if err != nil {
+		t.Fatalf("NewServer prod failed: %v", err)
+	}
+	defer srv.Close()
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 2. Login without signed authTicket rejected with 401
+	st, _ := doJSON(t, http.MethodPost, ts.URL+"/api/auth/login", "", map[string]string{
+		"playerId": "prod_u1", "nickname": "玄门正统", "platform": "steam",
+	})
+	if st != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without authTicket in ProductionMode, got %d", st)
+	}
+
+	// Valid HMAC authTicket succeeds
+	validTicket := SignAuthTicket(prodSecret, "prod_u1", "steam", time.Now().Unix()+120)
+	st, loginBody := doJSON(t, http.MethodPost, ts.URL+"/api/auth/login", "", map[string]string{
+		"playerId": "prod_u1", "nickname": "玄门正统", "platform": "steam", "authTicket": validTicket,
+	})
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 with valid authTicket, got st=%d body=%v", st, loginBody)
+	}
+	tok := loginBody["token"].(string)
+
+	// 3. Query-string ?token= MUST be rejected in ProductionMode while Bearer header succeeds
+	qResp, err := http.Get(ts.URL + "/api/cloud-save?token=" + tok)
+	if err != nil {
+		t.Fatalf("query token req failed: %v", err)
+	}
+	_ = qResp.Body.Close()
+	if qResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for ?token= in ProductionMode, got %d", qResp.StatusCode)
+	}
+	st, _ = doJSON(t, http.MethodGet, ts.URL+"/api/cloud-save", tok, nil)
+	if st != http.StatusOK {
+		t.Fatalf("expected 200 with Authorization Bearer header, got %d", st)
+	}
+
+	// 4. Async atomic persistence writes cleanly & reloads on restart
+	srv.FlushPersistence()
+	srv2, err := NewServer(ServerConfig{
+		ProductionMode: true,
+		SharedSecret:   prodSecret,
+		DataFile:       dataFile,
+	})
+	if err != nil {
+		t.Fatalf("reload NewServer failed: %v", err)
+	}
+	defer srv2.Close()
+	srv2.mu.RLock()
+	_, loaded := srv2.players["prod_u1"]
+	srv2.mu.RUnlock()
+	if !loaded {
+		t.Fatal("expected persisted player prod_u1 to reload from DataFile")
+	}
+
+	// 5. Runtime map pruning enforces bounded caps
+	srv.mu.Lock()
+	for i := 0; i < MaxSettledInMemory+25; i++ {
+		id := fmt.Sprintf("bat_prune_%d", i)
+		srv.settled[id] = true
+		srv.settledOrder = append(srv.settledOrder, id)
+	}
+	for i := 0; i < MaxRoomsInMemory+10; i++ {
+		code := fmt.Sprintf("R%05d", i)
+		srv.rooms[code] = &CoopRoom{RoomCode: code, Status: "finished"}
+	}
+	srv.pruneRuntimeStateLocked()
+	settledCount := len(srv.settled)
+	roomsCount := len(srv.rooms)
+	srv.mu.Unlock()
+	if settledCount > MaxSettledInMemory {
+		t.Fatalf("expected settled pruned <= %d, got %d", MaxSettledInMemory, settledCount)
+	}
+	if roomsCount > MaxRoomsInMemory {
+		t.Fatalf("expected finished rooms pruned <= %d, got %d", MaxRoomsInMemory, roomsCount)
+	}
 }

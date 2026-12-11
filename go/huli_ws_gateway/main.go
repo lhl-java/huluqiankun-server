@@ -32,9 +32,23 @@ func NewGatewayHandler(lobbyURL, battleURL *url.URL) http.Handler {
 			_, _ = w.Write([]byte(`{"status":"ok","service":"huli_ws_gateway","protocol":"https+wss"}`))
 			return
 		}
+		if r.URL.Path == "/internal" || strings.HasPrefix(r.URL.Path, "/internal/") {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"internal routes forbidden on public gateway"}`))
+			return
+		}
 		if r.URL.Path == "/ws" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 			proxyWebSocket(w, r, battleURL.Host)
 			return
+		}
+		const maxGatewayHTTPBodyBytes int64 = 1 << 20
+		if r.ContentLength > maxGatewayHTTPBodyBytes {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxGatewayHTTPBodyBytes)
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/battles/") || r.URL.Path == "/api/catalog" {
 			battleProxy.ServeHTTP(w, r)
@@ -63,9 +77,11 @@ func proxyWebSocket(w http.ResponseWriter, r *http.Request, backendHost string) 
 	defer clientConn.Close()
 	defer backendConn.Close()
 
+	_ = backendConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := r.Write(backendConn); err != nil {
 		return
 	}
+	_ = backendConn.SetWriteDeadline(time.Time{})
 	errCh := make(chan error, 2)
 	go func() {
 		_, err := io.Copy(backendConn, clientBuf)
@@ -99,6 +115,7 @@ func main() {
 		Addr:              *addr,
 		Handler:           NewGatewayHandler(lobbyURL, battleURL),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	log.Printf("[huli_ws_gateway] listening on %s (lobby=%s, battle=%s)", *addr, *lobbyRaw, *battleRaw)
 	if *tlsCert != "" && *tlsKey != "" {

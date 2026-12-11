@@ -214,6 +214,7 @@ func ensureWeeklyCountersLocked(save *CloudSave, now time.Time) {
 		save.WeeklyKey = wk
 		save.WeeklyAdClaims = 0
 		save.WeeklyTrialAdClaims = 0
+		save.WeeklyPrivilegeTrialsUsed = 0
 		save.WeeklyCelebrationCoins = 0
 	}
 }
@@ -527,11 +528,16 @@ func (s *Server) handleCosmeticTrial(w http.ResponseWriter, r *http.Request) {
 	usedFree := containsString(acc.Save.UsedFreeTrials, item.ID)
 	skippedByCard := false
 	usedAd := false
+	privilegeTrial := false
 	if !usedFree {
 		acc.Save.UsedFreeTrials = append(acc.Save.UsedFreeTrials, item.ID)
+	} else if !req.UseRewardedAd && acc.Save.LightPrivilegeExpiresAt > nowUnix && acc.Save.WeeklyPrivilegeTrialsUsed < WeeklyPrivilegeTrialCap {
+		// Active Light Privilege grants +3 ad-free weekly 1h cosmetic trial renewals (anti-chore, zero daily login!)
+		acc.Save.WeeklyPrivilegeTrialsUsed++
+		privilegeTrial = true
 	} else {
 		if !req.UseRewardedAd || !req.VoluntaryOptIn {
-			writeErr(w, http.StatusBadRequest, "free 1h trial already used; renew with voluntary rewarded ad or Permanent Ad-Free Card")
+			writeErr(w, http.StatusBadRequest, "free 1h trial already used; renew with voluntary rewarded ad, Permanent Ad-Free Card, or Light Privilege weekly quota")
 			return
 		}
 		if acc.Save.WeeklyTrialAdClaims >= WeeklyTrialAdCap {
@@ -568,13 +574,14 @@ func (s *Server) handleCosmeticTrial(w http.ResponseWriter, r *http.Request) {
 	acc.Save.UpdatedAtUnix = nowUnix
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"trialActive":   true,
-		"itemId":        item.ID,
-		"expiresAtUnix": expiresAt,
-		"freeTrial":     !usedAd,
-		"skippedByCard": skippedByCard,
-		"combatBonus":   0,
-		"save":          cloneSave(acc.Save),
+		"trialActive":    true,
+		"itemId":         item.ID,
+		"expiresAtUnix":  expiresAt,
+		"freeTrial":      !usedAd,
+		"privilegeTrial": privilegeTrial,
+		"skippedByCard":  skippedByCard,
+		"combatBonus":    0,
+		"save":           cloneSave(acc.Save),
 	})
 }
 
@@ -994,7 +1001,9 @@ func (s *Server) handleShopTopup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		PackID string `json:"packId"`
+		PackID     string `json:"packId"`
+		OrderID    string `json:"orderId"`
+		ReceiptSig string `json:"receiptSig"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -1005,7 +1014,36 @@ func (s *Server) handleShopTopup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "topup pack not found")
 		return
 	}
+	orderID := strings.TrimSpace(req.OrderID)
+	if s.cfg.RequirePaymentReceipt {
+		if orderID == "" || strings.TrimSpace(req.ReceiptSig) == "" {
+			writeErr(w, http.StatusForbidden, "verified platform payment receipt (orderId + receiptSig) required")
+			return
+		}
+		expected := SignTopupReceipt(s.cfg.SharedSecret, acc.PlayerID, pack.ID, orderID)
+		if !hmac.Equal([]byte(strings.TrimSpace(req.ReceiptSig)), []byte(expected)) {
+			writeErr(w, http.StatusForbidden, "invalid payment receipt signature")
+			return
+		}
+	}
 	s.mu.Lock()
+	if orderID != "" && s.creditedOrders[orderID] {
+		snap := cloneSave(acc.Save)
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"credited":    false,
+			"duplicate":   true,
+			"orderId":     orderID,
+			"pack":        pack,
+			"spiritJades": snap.SpiritJades,
+			"combatBonus": 0,
+			"save":        snap,
+		})
+		return
+	}
+	if orderID != "" {
+		s.creditedOrders[orderID] = true
+	}
 	acc.Save.SpiritJades += pack.Jades
 	acc.Save.Version++
 	acc.Save.UpdatedAtUnix = time.Now().Unix()
@@ -1014,6 +1052,8 @@ func (s *Server) handleShopTopup(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"credited":    true,
+		"duplicate":   false,
+		"orderId":     orderID,
 		"pack":        pack,
 		"spiritJades": snap.SpiritJades,
 		"combatBonus": 0,
@@ -1159,6 +1199,9 @@ func (s *Server) handleLoadoutPresetSave(w http.ResponseWriter, r *http.Request)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	maxSlots := FreeLoadoutSlots + acc.Save.ExtraLoadoutSlots
+	if acc.Save.LightPrivilegeExpiresAt > time.Now().Unix() {
+		maxSlots++
+	}
 	if req.SlotIndex < 1 || req.SlotIndex > maxSlots {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("slotIndex must be 1..%d", maxSlots))
 		return

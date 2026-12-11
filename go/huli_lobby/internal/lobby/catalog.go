@@ -335,6 +335,7 @@ var JadeTopupCatalog = []JadeTopupPack{
 	{ID: "topup_18", Name: "游历玉牒 · 180 灵石", Jades: 180, PriceCNY: 1800, CombatBonus: 0},
 	{ID: "topup_30", Name: "满城灯火玉 · 300 灵石", Jades: 300, PriceCNY: 3000, CombatBonus: 0},
 	{ID: "topup_48", Name: "留灯典藏玉 · 480 灵石", Jades: 480, PriceCNY: 4800, CombatBonus: 0},
+	{ID: "topup_78", Name: "季享典藏玉 · 780 灵石", Jades: 780, PriceCNY: 7800, CombatBonus: 0},
 }
 
 var CelebrationTierCatalog = []CelebrationTierDef{
@@ -759,6 +760,7 @@ const (
 	ReplayExpandStep         = 10 // +10 permanent favorite replay slots per purchase
 	MaxReplayExpansions      = 2  // Up to 25 total favorite highlights
 	ReplaySlotPriceJades     = 60
+	MaxSpiritLevel           = 20
 )
 
 // ValidateFairCatalog enforces zero Pay-to-Win, zero gacha, never-expiring passes, and dual-currency isolation.
@@ -799,6 +801,16 @@ func ValidateFairCatalog(items []ShopItem) error {
 	for _, fb := range FestivalBoxCatalog {
 		if fb.CombatBonus != 0 || fb.GrantMode != "CHOOSE_ONE" || len(fb.OptionItemIDs) < 2 {
 			return fmt.Errorf("fair monetization violation: festival box %s must be deterministic CHOOSE_ONE with 0 combatBonus", fb.ID)
+		}
+	}
+	return ValidateLightPrivilegeCatalog(LightPrivilegeCatalog)
+}
+
+// ValidateLightPrivilegeCatalog guarantees zero-P2W and zero-daily-checkin invariants on privilege plans.
+func ValidateLightPrivilegeCatalog(plans []LightPrivilegePlan) error {
+	for _, lp := range plans {
+		if lp.CombatBonus != 0 || lp.DailyCheckin || lp.Days <= 0 || lp.PriceJades <= 0 {
+			return fmt.Errorf("fair monetization violation: light privilege %s violates zero-P2W/zero-daily-checkin", lp.PlanID)
 		}
 	}
 	return nil

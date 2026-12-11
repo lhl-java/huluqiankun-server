@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -57,4 +58,26 @@ func TestGatewayHealthCORSAndRouting(t *testing.T) {
 	if !battleHit {
 		t.Fatal("expected /api/battles/ to route to battle")
 	}
+
+	// Security boundary: /internal/* routes MUST be blocked with 403 on public gateway
+	lobbyHit = false
+	battleHit = false
+	for _, blocked := range []string{"/internal/gift-revoke", "/internal/settlement", "/internal/rooms"} {
+		resp, err = http.Post(gw.URL+blocked, "application/json", nil)
+		if err != nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for %s on public gateway, got err=%v status=%v", blocked, err, resp)
+		}
+		_ = resp.Body.Close()
+	}
+	if lobbyHit || battleHit {
+		t.Fatal("blocked /internal/* request leaked to backend")
+	}
+
+	// Oversized HTTP request (> 1 MiB) MUST be rejected before proxying
+	oversized := strings.NewReader(strings.Repeat("x", (1<<20)+64))
+	resp, err = http.Post(gw.URL+"/api/auth/login", "application/json", oversized)
+	if err != nil || resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for >1 MiB body on gateway, got err=%v status=%v", err, resp)
+	}
+	_ = resp.Body.Close()
 }
