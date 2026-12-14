@@ -463,11 +463,49 @@ var FairShopCatalog = []ShopItem{
 		Description: "永不绝版手记书架第 4 册：零冷却切换在研，解锁五行金纹脚底阵纹与游历币。",
 	},
 
+	// === 0-Value Auspicious Companion Pets (Free default pet_cloud_gourd for 100% fairness; paid pets are pure visual companions!) ===
+	{
+		ID: "pet_cloud_gourd", Name: "青云小葫童（全员免费祥瑞灵宠）", Category: "companion_pet", Tier: "cosmetic",
+		Currency: "coins", PriceCoins: 0, PriceJades: 0, PriceCNY: 0, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: false,
+		IconKey: "delivery/items/commerce/pet_cloud_gourd.png",
+		Description: "全员免费赠送的默认伴行灵宠，确保玩法 100% 公平，同屏跟跑欢呼（0 战斗数值）。",
+	},
+	{
+		ID: "pet_golden_toad", Name: "三足招财金蟾（祥瑞伴行灵宠）", Category: "companion_pet", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 120, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/commerce/pet_golden_toad.png",
+		Description: "同屏跟跑、合击欢呼、房间与战绩卡同框展示的招财金蟾纯外观灵宠（0 战斗数值）。",
+	},
+	{
+		ID: "pet_lucky_pixiu", Name: "瑞玉纳福貔貅（祥瑞伴行灵宠）", Category: "companion_pet", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 180, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/commerce/pet_lucky_pixiu.png",
+		Description: "玉润祥云貔貅同屏伴行、开黑战绩卡专属同框（0 战斗数值，支持 1 局免费试带）。",
+	},
+	{
+		ID: "pet_crimson_koi", Name: "锦鲤祥云小仙（祥瑞伴行灵宠）", Category: "companion_pet", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 120, PriceCNY: 1200, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/commerce/pet_crimson_koi.png",
+		Description: "红金锦鲤乘云伴行，胜利结算跃水欢呼（0 战斗数值，可赠好友）。",
+	},
+	{
+		ID: "pet_mini_lion", Name: "新春醒狮小团子（祥瑞伴行灵宠）", Category: "companion_pet", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 180, PriceCNY: 1800, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/commerce/pet_mini_lion.png",
+		Description: "Q 版红金醒狮小团子同屏跟跑助威，绝无数值加成（0 战斗数值）。",
+	},
+	{
+		ID: "drop_gold_ingot", Name: "金元宝铜钱·局内掉落皮肤", Category: "drop_skin", Tier: "cosmetic",
+		Currency: "jades", PriceCoins: 0, PriceJades: 60, PriceCNY: 600, CombatBonus: 0, IsGacha: false, NeverExpires: true, Giftable: true,
+		IconKey: "delivery/items/commerce/drop_gold_ingot.png",
+		Description: "¥6 低门槛破冰纯外观：将局内灵粹/奇珍掉落替换为叮当作响的金元宝与铜钱特效（0 战斗数值）。",
+	},
+
 	// === V4 Dual-Zero 3-Tier Room Celebration Packs (0 probability + 0 coin minting, FortunePoints -> permanent cosmetics!) ===
 	{
 		ID: "firework_cracker", Name: "迎春小爆竹（¥1破冰）", Category: "celebration_firework", Tier: "cosmetic",
 		Currency: "jades", PriceCoins: 0, PriceJades: 10, PriceCNY: 100, CombatBonus: 0, IsGacha: false, TeamSharedVisual: true, NeverExpires: true, Giftable: false,
-		IconKey: "delivery/items/item-coin-256.png",
+		IconKey: "delivery/items/commerce/firework_cracker.png",
 		Description: "双零原则（0概率/0发币）：开黑房燃放 45 秒喜庆爆竹，队友抱拳得「小福字」头饰，施放者永久 +10 福气（首发即解春节气泡）。",
 	},
 	{
@@ -710,6 +748,12 @@ var CosmeticBundleCatalog = []CosmeticBundleDef{
 		DiscountBps: 8500, CombatBonus: 0,
 		Description: "一人拥有五人同享的四季道场主题合集，按缺失项 8.5 折补齐（0 数值）。",
 	},
+	{
+		ID: "bundle_auspicious_pets", Name: "新春祥瑞灵宠伴行礼盒（缺口8.5折）", Currency: "jades",
+		ItemIDs:     []string{"pet_golden_toad", "pet_lucky_pixiu", "pet_crimson_koi", "pet_mini_lion"},
+		DiscountBps: 8500, CombatBonus: 0,
+		Description: "金蟾/貔貅/锦鲤/醒狮四祥瑞纯外观灵宠：自动扣减已拥有单品，缺口部分享 8.5 折（0 战斗数值）。",
+	},
 }
 
 // FestivalBoxCatalog provides deterministic CHOOSE_ONE cosmetic gift boxes (zero gacha randomness).
@@ -877,7 +921,7 @@ func FindFestivalBox(id string) (FestivalBoxDef, bool) {
 
 func IsTrialEligibleCategory(cat string) bool {
 	switch cat {
-	case "skin", "room_theme", "resonance_fx", "damage_skin", "formation_sigil", "share_card_skin", "banner", "mvp_pose", "avatar_frame", "emote_pack":
+	case "skin", "companion_pet", "drop_skin", "room_theme", "resonance_fx", "damage_skin", "formation_sigil", "share_card_skin", "banner", "mvp_pose", "avatar_frame", "emote_pack":
 		return true
 	default:
 		return false

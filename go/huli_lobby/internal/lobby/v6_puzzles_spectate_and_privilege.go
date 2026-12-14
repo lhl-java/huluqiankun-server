@@ -403,7 +403,8 @@ func (s *Server) handlePuzzleStart(w http.ResponseWriter, r *http.Request, acc *
 	}
 	p.AttemptCount++
 	puzCopy := *p
-	skinID, roomThemeID, sigilID, emoteID, dmgSkinID := resolveEffectiveVisuals(acc.Save, time.Now().Unix())
+	skinID, roomThemeID, sigilID, emoteID, dmgSkinID, companionPetID := resolveEffectiveVisuals(acc.Save, time.Now().Unix())
+	_ = companionPetID
 	s.mu.Unlock()
 
 	battleReq := map[string]any{

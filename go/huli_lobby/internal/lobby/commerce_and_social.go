@@ -76,11 +76,13 @@ type GiftRecord struct {
 	RevokedAtUnix int64  `json:"revokedAtUnix"`
 }
 
-// CosmeticTrial tracks a 1-hour live trial window without granting permanent ownership.
+// CosmeticTrial tracks a 1-hour or 1-match live trial window without granting permanent ownership.
 type CosmeticTrial struct {
-	ItemID        string `json:"itemId"`
-	Category      string `json:"category"`
-	ExpiresAtUnix int64  `json:"expiresAtUnix"`
+	ItemID           string `json:"itemId"`
+	Category         string `json:"category"`
+	TrialMode        string `json:"trialMode,omitempty"`        // "hour" (default) | "match"
+	RemainingMatches int    `json:"remainingMatches,omitempty"` // >0 for 1-match trials; auto-revoked on settlement
+	ExpiresAtUnix    int64  `json:"expiresAtUnix"`
 }
 
 // BundleQuote is a Steam-style Complete-the-Set real-time quote for only missing items.
@@ -287,6 +289,9 @@ func pruneExpiredTrialsLocked(save *CloudSave, nowUnix int64) {
 	}
 	kept := save.ActiveTrials[:0]
 	for _, tr := range save.ActiveTrials {
+		if tr.TrialMode == "match" && tr.RemainingMatches <= 0 {
+			continue
+		}
 		if tr.ExpiresAtUnix > nowUnix {
 			kept = append(kept, tr)
 		}
@@ -294,32 +299,62 @@ func pruneExpiredTrialsLocked(save *CloudSave, nowUnix int64) {
 	save.ActiveTrials = kept
 }
 
+// consumeMatchTrialsLocked decrements 1-match trial counters on battle settlement and auto-revokes expired ones
+// (never grants permanent ownership; returns revoked item IDs so UI can prompt wishlist/purchase).
+func consumeMatchTrialsLocked(save *CloudSave, nowUnix int64) []string {
+	if len(save.ActiveTrials) == 0 {
+		return nil
+	}
+	var revoked []string
+	kept := save.ActiveTrials[:0]
+	for _, tr := range save.ActiveTrials {
+		if tr.TrialMode == "match" {
+			tr.RemainingMatches--
+			if tr.RemainingMatches <= 0 {
+				revoked = append(revoked, tr.ItemID)
+				continue
+			}
+		}
+		if tr.ExpiresAtUnix > nowUnix {
+			kept = append(kept, tr)
+		}
+	}
+	save.ActiveTrials = kept
+	return revoked
+}
+
 func hasOwnedOrTrialLocked(save *CloudSave, itemID string, nowUnix int64) bool {
 	if containsString(save.OwnedCosmetics, itemID) {
 		return true
 	}
 	for _, tr := range save.ActiveTrials {
-		if tr.ItemID == itemID && tr.ExpiresAtUnix > nowUnix {
+		if tr.ItemID == itemID && tr.ExpiresAtUnix > nowUnix && (tr.TrialMode != "match" || tr.RemainingMatches > 0) {
 			return true
 		}
 	}
 	return false
 }
 
-// resolveEffectiveVisuals returns active permanent or 1h-trial visuals for room/battle propagation.
-func resolveEffectiveVisuals(save CloudSave, nowUnix int64) (skinID, roomThemeID, sigilID, emoteID, damageSkinID string) {
+// resolveEffectiveVisuals returns active permanent or trial visuals for room/battle propagation.
+func resolveEffectiveVisuals(save CloudSave, nowUnix int64) (skinID, roomThemeID, sigilID, emoteID, damageSkinID, companionPetID string) {
 	skinID = save.EquippedSkinID
 	roomThemeID = save.EquippedRoomThemeID
 	sigilID = save.EquippedFormationSigilID
 	emoteID = save.EquippedEmotePackID
 	damageSkinID = save.EquippedDamageSkinID
+	companionPetID = save.EquippedCompanionPetID
+	if companionPetID == "" {
+		companionPetID = "pet_cloud_gourd"
+	}
 	for _, tr := range save.ActiveTrials {
-		if tr.ExpiresAtUnix <= nowUnix {
+		if tr.ExpiresAtUnix <= nowUnix || (tr.TrialMode == "match" && tr.RemainingMatches <= 0) {
 			continue
 		}
 		switch tr.Category {
 		case "skin":
 			skinID = tr.ItemID
+		case "companion_pet":
+			companionPetID = tr.ItemID
 		case "room_theme":
 			roomThemeID = tr.ItemID
 		case "formation_sigil":
@@ -330,7 +365,7 @@ func resolveEffectiveVisuals(save CloudSave, nowUnix int64) (skinID, roomThemeID
 			damageSkinID = tr.ItemID
 		}
 	}
-	return skinID, roomThemeID, sigilID, emoteID, damageSkinID
+	return skinID, roomThemeID, sigilID, emoteID, damageSkinID, companionPetID
 }
 
 func buildBundleQuotes(owned []string) []BundleQuote {
@@ -494,6 +529,7 @@ func (s *Server) handleCosmeticTrial(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		ItemID         string `json:"itemId"`
+		TrialMode      string `json:"trialMode"` // "match" (1-match trial, auto-revoked on settlement) or "hour" (1h default)
 		UseRewardedAd  bool   `json:"useRewardedAd"`
 		VoluntaryOptIn bool   `json:"voluntaryOptIn"`
 		AdCompleted    bool   `json:"adCompleted"`
@@ -554,10 +590,18 @@ func (s *Server) handleCosmeticTrial(w http.ResponseWriter, r *http.Request) {
 		usedAd = true
 	}
 
+	trialMode := "hour"
+	remMatches := 0
+	if strings.EqualFold(strings.TrimSpace(req.TrialMode), "match") {
+		trialMode = "match"
+		remMatches = 1
+	}
 	expiresAt := nowUnix + TrialDurationSeconds
 	replaced := false
 	for i := range acc.Save.ActiveTrials {
 		if acc.Save.ActiveTrials[i].ItemID == item.ID {
+			acc.Save.ActiveTrials[i].TrialMode = trialMode
+			acc.Save.ActiveTrials[i].RemainingMatches = remMatches
 			acc.Save.ActiveTrials[i].ExpiresAtUnix = expiresAt
 			replaced = true
 			break
@@ -565,23 +609,27 @@ func (s *Server) handleCosmeticTrial(w http.ResponseWriter, r *http.Request) {
 	}
 	if !replaced {
 		acc.Save.ActiveTrials = append(acc.Save.ActiveTrials, CosmeticTrial{
-			ItemID:        item.ID,
-			Category:      item.Category,
-			ExpiresAtUnix: expiresAt,
+			ItemID:           item.ID,
+			Category:         item.Category,
+			TrialMode:        trialMode,
+			RemainingMatches: remMatches,
+			ExpiresAtUnix:    expiresAt,
 		})
 	}
 	acc.Save.Version++
 	acc.Save.UpdatedAtUnix = nowUnix
 	s.saveToDiskLocked()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"trialActive":    true,
-		"itemId":         item.ID,
-		"expiresAtUnix":  expiresAt,
-		"freeTrial":      !usedAd,
-		"privilegeTrial": privilegeTrial,
-		"skippedByCard":  skippedByCard,
-		"combatBonus":    0,
-		"save":           cloneSave(acc.Save),
+		"trialActive":      true,
+		"trialMode":        trialMode,
+		"remainingMatches": remMatches,
+		"itemId":           item.ID,
+		"expiresAtUnix":    expiresAt,
+		"freeTrial":        !usedAd,
+		"privilegeTrial":   privilegeTrial,
+		"skippedByCard":    skippedByCard,
+		"combatBonus":      0,
+		"save":             cloneSave(acc.Save),
 	})
 }
 
@@ -780,6 +828,10 @@ func applyOwnedCosmeticAutoEquipLocked(save *CloudSave, item ShopItem) {
 		save.EquippedRoomThemeID = item.ID
 	case "skin":
 		save.EquippedSkinID = item.ID
+	case "companion_pet":
+		save.EquippedCompanionPetID = item.ID
+	case "drop_skin":
+		save.EquippedDropSkinID = item.ID
 	case "emote_pack":
 		save.EquippedEmotePackID = item.ID
 	case "formation_sigil":

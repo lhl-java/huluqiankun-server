@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math/big"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,10 +30,15 @@ type ServerConfig struct {
 	BattleWsBaseURL       string
 	SharedSecret          string
 	DataFile              string
+	StorageDriver         string // json (default) | sqlite | postgres | mysql
+	StorageDSN            string
 	ProductionMode        bool
 	RequirePaymentReceipt bool
 	RequireAuthTicket     bool
 	DisallowQueryToken    bool
+	HTTPRatePerSec        float64
+	HTTPRateBurst         float64
+	ChannelSDK            ChannelSDKConfig
 }
 
 type SpiritProgress struct {
@@ -62,6 +66,8 @@ type CloudSave struct {
 	AdFreeOwned              bool                 `json:"adFreeOwned"`
 	EquippedSpiritID         string               `json:"equippedSpiritId"`
 	EquippedSkinID           string               `json:"equippedSkinId"`
+	EquippedCompanionPetID   string               `json:"equippedCompanionPetId"` // 0-value visual companion pet (free default pet_cloud_gourd)
+	EquippedDropSkinID       string               `json:"equippedDropSkinId"`
 	EquippedRoomThemeID      string               `json:"equippedRoomThemeId"`
 	EquippedEmotePackID      string               `json:"equippedEmotePackId"`
 	EquippedFormationSigilID string               `json:"equippedFormationSigilId"`
@@ -111,6 +117,7 @@ type RoomMember struct {
 	Passive1ID          string `json:"passive1Id"`
 	Passive2ID          string `json:"passive2Id"`
 	EquippedSkinID      string `json:"equippedSkinId"`
+	CompanionPetID      string `json:"companionPetId"`
 	EquippedRoomThemeID string `json:"equippedRoomThemeId"`
 	EquippedEmotePackID string `json:"equippedEmotePackId"`
 	FormationSigilID    string `json:"formationSigilId"`
@@ -130,9 +137,10 @@ type CoopRoom struct {
 	WeeklyAffixID     string            `json:"weeklyAffixId"`
 	WeeklyAffixName   string            `json:"weeklyAffixName"`
 	VowMask           int               `json:"vowMask"`
-	ChallengeCardID   string            `json:"challengeCardId"`
-	AllowSpectateChat bool              `json:"allowSpectateChat"`
-	Affixes           []string          `json:"affixes"`
+	ChallengeCardID   string             `json:"challengeCardId"`
+	AllowSpectateChat bool               `json:"allowSpectateChat"`
+	CustomTemplate    *CustomPveTemplate `json:"customTemplate,omitempty"`
+	Affixes           []string           `json:"affixes"`
 	Status            string            `json:"status"` // waiting, in_battle, finished
 	BattleID          string            `json:"battleId"`
 	SharedVisualTheme string            `json:"sharedVisualTheme"`
@@ -162,6 +170,12 @@ type Server struct {
 	puzzles           map[string]*TacticalPuzzle
 	puzzleOrder       []string
 	puzzleClears      map[string]map[string]*PuzzleClearRecord
+	pveTemplates      map[string]*CustomPveTemplate
+	pveTemplateOrder  []string
+	payOrders         map[string]*PaymentOrder
+	verifiedAds       map[string]*VerifiedAdReceipt
+	store             StateStore
+	guard             *rateLimiterAndReplayGuard
 	httpCli           *http.Client
 	saveCh            chan []byte
 	flushCh           chan chan struct{}
@@ -184,6 +198,42 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.SharedSecret == "" {
 		cfg.SharedSecret = "huli-dev-shared-secret"
 	}
+	if cfg.ChannelSDK.AuthMode == "" || cfg.ChannelSDK.PayMode == "" {
+		envSDK := ChannelSDKConfigFromEnv(cfg.SharedSecret, cfg.ProductionMode)
+		if cfg.ChannelSDK.AuthMode == "" {
+			cfg.ChannelSDK.AuthMode = envSDK.AuthMode
+		}
+		if cfg.ChannelSDK.PayMode == "" {
+			cfg.ChannelSDK.PayMode = envSDK.PayMode
+		}
+		if cfg.ChannelSDK.WeChatAppID == "" {
+			cfg.ChannelSDK.WeChatAppID = envSDK.WeChatAppID
+			cfg.ChannelSDK.WeChatSecret = envSDK.WeChatSecret
+		}
+		if cfg.ChannelSDK.WeChatAuthURL == "" {
+			cfg.ChannelSDK.WeChatAuthURL = envSDK.WeChatAuthURL
+		}
+		if cfg.ChannelSDK.DouyinAppID == "" {
+			cfg.ChannelSDK.DouyinAppID = envSDK.DouyinAppID
+			cfg.ChannelSDK.DouyinSecret = envSDK.DouyinSecret
+		}
+		if cfg.ChannelSDK.DouyinAuthURL == "" {
+			cfg.ChannelSDK.DouyinAuthURL = envSDK.DouyinAuthURL
+		}
+		if cfg.ChannelSDK.SteamWebAPIKey == "" {
+			cfg.ChannelSDK.SteamWebAPIKey = envSDK.SteamWebAPIKey
+			cfg.ChannelSDK.SteamAppID = envSDK.SteamAppID
+		}
+		if cfg.ChannelSDK.SteamAuthURL == "" {
+			cfg.ChannelSDK.SteamAuthURL = envSDK.SteamAuthURL
+		}
+		if cfg.ChannelSDK.PayWebhookSecret == "" {
+			cfg.ChannelSDK.PayWebhookSecret = envSDK.PayWebhookSecret
+		}
+		if cfg.ChannelSDK.AdCallbackSecret == "" {
+			cfg.ChannelSDK.AdCallbackSecret = envSDK.AdCallbackSecret
+		}
+	}
 	if cfg.BattleServerURL == "" {
 		cfg.BattleServerURL = "http://127.0.0.1:19300"
 	}
@@ -191,6 +241,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		wsBase := strings.Replace(cfg.BattleServerURL, "https://", "wss://", 1)
 		wsBase = strings.Replace(wsBase, "http://", "ws://", 1)
 		cfg.BattleWsBaseURL = wsBase
+	}
+	store, err := resolveStateStore(cfg.StorageDriver, cfg.StorageDSN, cfg.DataFile)
+	if err != nil {
+		return nil, err
 	}
 	s := &Server{
 		cfg:               cfg,
@@ -210,11 +264,18 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		puzzles:           make(map[string]*TacticalPuzzle),
 		puzzleOrder:       make([]string, 0),
 		puzzleClears:      make(map[string]map[string]*PuzzleClearRecord),
+		pveTemplates:      make(map[string]*CustomPveTemplate),
+		pveTemplateOrder:  make([]string, 0),
+		payOrders:         make(map[string]*PaymentOrder),
+		verifiedAds:       make(map[string]*VerifiedAdReceipt),
+		store:             store,
+		guard:             newRateLimiterAndReplayGuard(cfg.HTTPRatePerSec, cfg.HTTPRateBurst),
 		httpCli:           &http.Client{Timeout: 6 * time.Second},
 	}
 	s.seedOfficialPuzzlesLocked()
+	s.seedOfficialPveTemplatesLocked()
 	s.loadFromDisk()
-	if cfg.DataFile != "" {
+	if s.store != nil {
 		s.saveCh = make(chan []byte, 1)
 		s.flushCh = make(chan chan struct{})
 		s.stopSaveCh = make(chan struct{})
@@ -263,20 +324,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/challenges/", s.handleChallengeAction)
 	mux.HandleFunc("/api/puzzles", s.handlePuzzlesRoot)
 	mux.HandleFunc("/api/puzzles/", s.handlePuzzleAction)
+	mux.HandleFunc("/api/pve-templates", s.handlePveTemplatesRoot)
+	mux.HandleFunc("/api/pve-templates/", s.handlePveTemplateAction)
+	mux.HandleFunc("/api/pay/orders", s.handlePayOrdersRoot)
+	mux.HandleFunc("/api/pay/orders/", s.handlePayOrderQuery)
+	mux.HandleFunc("/api/pay/callback/", s.handlePayCallback)
+	mux.HandleFunc("/api/pay/refund", s.handlePayRefund)
+	mux.HandleFunc("/api/ads/callback/", s.handleAdCallback)
 	mux.HandleFunc("/api/profile/spectate-pref", s.handleSpectatePref)
 	mux.HandleFunc("/api/spectate/live", s.handleSpectateLive)
 	mux.HandleFunc("/api/privilege/plans", s.handlePrivilegePlans)
 	mux.HandleFunc("/api/privilege/buy", s.handlePrivilegeBuy)
 	mux.HandleFunc("/internal/settlement", s.handleSettlementCallback)
 	mux.HandleFunc("/internal/gift-revoke", s.handleInternalGiftRevoke)
-	return corsMiddleware(mux)
+	return corsMiddleware(s.securityMiddleware(mux))
 }
 
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Platform, X-Huli-Secret")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Platform, X-Huli-Secret, X-Request-Nonce, X-Channel-Signature")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -289,18 +357,26 @@ func corsMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	storageDriver := "memory"
+	if s.store != nil {
+		storageDriver = s.store.Driver()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "ok",
-		"service": "huli_lobby",
-		"policy":  DefaultFairPlayPolicy(),
+		"status":        "ok",
+		"service":       "huli_lobby",
+		"authMode":      s.cfg.ChannelSDK.AuthMode,
+		"payMode":       s.cfg.ChannelSDK.PayMode,
+		"storageDriver": storageDriver,
+		"policy":        DefaultFairPlayPolicy(),
 	})
 }
 
 type LoginRequest struct {
-	PlayerID    string `json:"playerId"`
-	Nickname    string `json:"nickname"`
-	Platform    string `json:"platform"`
-	AuthTicket  string `json:"authTicket"`
+	PlayerID   string `json:"playerId"`
+	Nickname   string `json:"nickname"`
+	Platform   string `json:"platform"`
+	AuthTicket string `json:"authTicket"`
+	JSCode     string `json:"jsCode,omitempty"` // WeChat / Douyin login code in prod mode
 }
 
 type LoginResponse struct {
@@ -338,12 +414,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Platform) == "" {
 		req.Platform = "guest"
 	}
-	if s.cfg.RequireAuthTicket {
-		if !VerifyAuthTicket(s.cfg.SharedSecret, req.PlayerID, req.Platform, req.AuthTicket, time.Now().Unix()) {
-			writeErr(w, http.StatusUnauthorized, "valid signed authTicket required")
-			return
-		}
+	verifiedPID, authErr := s.VerifyChannelAuth(req.Platform, req.PlayerID, req.AuthTicket, req.JSCode)
+	if authErr != nil {
+		auditLobbyLog("auth_login_rejected", req.PlayerID, clientIPFromReq(r), authErr.Error())
+		writeErr(w, http.StatusUnauthorized, authErr.Error())
+		return
 	}
+	req.PlayerID = verifiedPID
 
 	s.mu.Lock()
 	acc, exists := s.players[req.PlayerID]
@@ -842,8 +919,9 @@ func (s *Server) handleRewardedAd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		VoluntaryOptIn bool `json:"voluntaryOptIn"`
-		AdCompleted    bool `json:"adCompleted"`
+		VoluntaryOptIn  bool   `json:"voluntaryOptIn"`
+		AdCompleted     bool   `json:"adCompleted"`
+		AdTransactionID string `json:"adTransactionId"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON")
@@ -862,9 +940,18 @@ func (s *Server) handleRewardedAd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	skippedByCard := acc.Save.AdFreeOwned
-	if !skippedByCard && !req.AdCompleted {
-		writeErr(w, http.StatusBadRequest, "watch voluntary rewarded ad or buy card_permanent_ad_free")
-		return
+	if !skippedByCard {
+		if s.cfg.ChannelSDK.PayMode == "prod" {
+			rec, ok := s.verifiedAds[strings.TrimSpace(req.AdTransactionID)]
+			if !ok || rec.Consumed || rec.PlayerID != acc.PlayerID {
+				writeErr(w, http.StatusForbidden, "prod rewarded ad requires verified S2S adTransactionId (or card_permanent_ad_free)")
+				return
+			}
+			rec.Consumed = true
+		} else if !req.AdCompleted {
+			writeErr(w, http.StatusBadRequest, "watch voluntary rewarded ad or buy card_permanent_ad_free")
+			return
+		}
 	}
 	acc.Save.WeeklyAdClaims++
 	acc.Save.CosmeticCoins += 30
@@ -1320,6 +1407,7 @@ func (s *Server) createBattleOnServer(rm *CoopRoom) (string, string, []battleTic
 		Passive1ID       string `json:"passive1Id"`
 		Passive2ID       string `json:"passive2Id"`
 		EquippedSkinID   string `json:"equippedSkinId"`
+		CompanionPetID   string `json:"companionPetId"`
 		FormationSigilID string `json:"formationSigilId"`
 		EmotePackID      string `json:"emotePackId"`
 		DamageSkinID     string `json:"damageSkinId"`
@@ -1338,6 +1426,7 @@ func (s *Server) createBattleOnServer(rm *CoopRoom) (string, string, []battleTic
 			Passive1ID:       m.Passive1ID,
 			Passive2ID:       m.Passive2ID,
 			EquippedSkinID:   m.EquippedSkinID,
+			CompanionPetID:   m.CompanionPetID,
 			FormationSigilID: m.FormationSigilID,
 			EmotePackID:      m.EquippedEmotePackID,
 			DamageSkinID:     m.DamageSkinID,
@@ -1359,6 +1448,9 @@ func (s *Server) createBattleOnServer(rm *CoopRoom) (string, string, []battleTic
 		"sharedVisualTheme": rm.SharedVisualTheme,
 		"sharedVisualOwner": rm.SharedVisualOwner,
 		"players":           seeds,
+	}
+	if rm.CustomTemplate != nil {
+		reqPayload["customTemplate"] = rm.CustomTemplate
 	}
 	s.mu.RUnlock()
 
@@ -1586,6 +1678,9 @@ func (s *Server) handleSettlementCallback(w http.ResponseWriter, r *http.Request
 			acc.Save.RecentReplays = acc.Save.RecentReplays[len(acc.Save.RecentReplays)-10:]
 		}
 
+		// Auto-revoke 1-match cosmetic/companion-pet trials on battle settlement (never grants permanent ownership!)
+		consumeMatchTrialsLocked(&acc.Save, time.Now().Unix())
+
 		acc.Save.Version++
 		acc.Save.UpdatedAtUnix = time.Now().Unix()
 		updatedPlayers = append(updatedPlayers, acc.PlayerID)
@@ -1650,7 +1745,7 @@ func memberFromAccount(acc *PlayerAccount, spiritID string, ready bool) RoomMemb
 		spiritID = "char_001"
 	}
 	spProg := spiritProgressOf(acc.Save, spiritID)
-	skinID, roomThemeID, sigilID, emoteID, damageSkinID := resolveEffectiveVisuals(acc.Save, time.Now().Unix())
+	skinID, roomThemeID, sigilID, emoteID, damageSkinID, companionPetID := resolveEffectiveVisuals(acc.Save, time.Now().Unix())
 	return RoomMember{
 		PlayerID:            acc.PlayerID,
 		Nickname:            acc.Nickname,
@@ -1660,6 +1755,7 @@ func memberFromAccount(acc *PlayerAccount, spiritID string, ready bool) RoomMemb
 		Passive1ID:          spProg.Passive1ID,
 		Passive2ID:          spProg.Passive2ID,
 		EquippedSkinID:      skinID,
+		CompanionPetID:      companionPetID,
 		EquippedRoomThemeID: roomThemeID,
 		EquippedEmotePackID: emoteID,
 		FormationSigilID:    sigilID,
@@ -1713,14 +1809,15 @@ func defaultCloudSave() CloudSave {
 		SpiritShards:         120,
 		CosmeticCoins:        300, // Starter welcome coins for basic free cosmetics
 		SpiritJades:          0,   // Dual-currency isolation: real jades start at 0 until official top-up!
-		ActivePassID:         "pass_spring_journey",
-		PassVolumes:          make([]PassVolumeProgress, 0, len(PassBookshelfCatalog)),
-		EquippedSpiritID:     "char_001",
-		FireworkStock:        make(map[string]int),
-		LoadoutPresets:       make([]LoadoutPreset, 0),
-		RecentReplays:        make([]BattleHighlight, 0),
-		FavoriteReplays:      make([]BattleHighlight, 0),
-		OwnedCosmetics:       make([]string, 0),
+		ActivePassID:           "pass_spring_journey",
+		PassVolumes:            make([]PassVolumeProgress, 0, len(PassBookshelfCatalog)),
+		EquippedSpiritID:       "char_001",
+		EquippedCompanionPetID: "pet_cloud_gourd", // Free default companion pet for 100% fair play
+		FireworkStock:          make(map[string]int),
+		LoadoutPresets:         make([]LoadoutPreset, 0),
+		RecentReplays:          make([]BattleHighlight, 0),
+		FavoriteReplays:        make([]BattleHighlight, 0),
+		OwnedCosmetics:         []string{"pet_cloud_gourd"},
 		UsedFreeTrials:       make([]string, 0),
 		ActiveTrials:         make([]CosmeticTrial, 0),
 		WeeklyKey:            CurrentWeekKey(time.Now()),
@@ -1876,17 +1973,19 @@ func (s *Server) nextRoomCodeLocked() string {
 }
 
 func (s *Server) loadFromDisk() {
-	if s.cfg.DataFile == "" {
+	if s.store == nil {
 		return
 	}
-	raw, err := os.ReadFile(s.cfg.DataFile)
+	raw, err := s.store.Load()
 	if err != nil {
 		return
 	}
 	var dump struct {
-		Players        map[string]*PlayerAccount `json:"players"`
-		GiftLogs       map[string]*GiftRecord    `json:"giftLogs"`
-		CreditedOrders map[string]bool           `json:"creditedOrders"`
+		Players        map[string]*PlayerAccount     `json:"players"`
+		GiftLogs       map[string]*GiftRecord        `json:"giftLogs"`
+		CreditedOrders map[string]bool               `json:"creditedOrders"`
+		PayOrders      map[string]*PaymentOrder      `json:"payOrders"`
+		PveTemplates   map[string]*CustomPveTemplate `json:"pveTemplates"`
 	}
 	if json.Unmarshal(raw, &dump) == nil {
 		if dump.Players != nil {
@@ -1902,6 +2001,15 @@ func (s *Server) loadFromDisk() {
 		}
 		if dump.CreditedOrders != nil {
 			s.creditedOrders = dump.CreditedOrders
+		}
+		if dump.PayOrders != nil {
+			s.payOrders = dump.PayOrders
+		}
+		for code, tpl := range dump.PveTemplates {
+			if _, exists := s.pveTemplates[code]; !exists && tpl != nil {
+				s.pveTemplates[code] = tpl
+				s.pveTemplateOrder = append(s.pveTemplateOrder, code)
+			}
 		}
 	}
 }
@@ -1921,13 +2029,10 @@ func (s *Server) persistenceLoop() {
 	}
 	flush := func() {
 		drainLatest()
-		if len(latest) == 0 {
+		if len(latest) == 0 || s.store == nil {
 			return
 		}
-		tmp := s.cfg.DataFile + ".tmp"
-		if err := os.WriteFile(tmp, latest, 0600); err == nil {
-			_ = os.Rename(tmp, s.cfg.DataFile)
-		}
+		_ = s.store.Save(latest)
 		latest = nil
 	}
 	for {
@@ -1973,23 +2078,22 @@ func (s *Server) Close() {
 }
 
 func (s *Server) saveToDiskLocked() {
-	if s.cfg.DataFile == "" {
+	if s.store == nil {
 		return
 	}
 	dump := map[string]any{
 		"players":        s.players,
 		"giftLogs":       s.giftLogs,
 		"creditedOrders": s.creditedOrders,
+		"payOrders":      s.payOrders,
+		"pveTemplates":   s.pveTemplates,
 	}
 	b, err := json.Marshal(dump)
 	if err != nil {
 		return
 	}
 	if s.saveCh == nil {
-		tmp := s.cfg.DataFile + ".tmp"
-		if err := os.WriteFile(tmp, b, 0600); err == nil {
-			_ = os.Rename(tmp, s.cfg.DataFile)
-		}
+		_ = s.store.Save(b)
 		return
 	}
 	// Coalesce: keep only the newest serialized state in the non-blocking channel.
